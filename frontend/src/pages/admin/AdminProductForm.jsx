@@ -7,7 +7,6 @@ import {
 } from 'lucide-react';
 import api from '../../api/axios';
 import { useToast } from '../../context/ToastContext';
-import { LOW_STOCK_THRESHOLD } from '../../config/constants';
 import { useCategories } from '../../context/CategoryContext';
 
 export const PREDEFINED_NUTRITION_LIST = [
@@ -62,7 +61,7 @@ export default function AdminProductForm() {
     discountType: 'none',
     discountValue: '',
     shippingWeight: '',
-    stock: '',
+    isAvailable: true,
     pieces: '',
     netWeight: '',
     sku: '',
@@ -354,7 +353,9 @@ export default function AdminProductForm() {
           originalPrice: p.originalPrice || p.original_price || (p.price && p.price < (p.basePrice || p.price) ? (p.basePrice || p.price) : ''),
           discountType: p.discountType || p.discount_type || p.nutritionFacts?.discount_type || 'none',
           discountValue: p.discountValue !== undefined ? p.discountValue : (p.discount_value !== undefined ? p.discount_value : (p.nutritionFacts?.discount_value || '')),
-          stock: p.stock !== undefined && p.stock !== null ? p.stock : '',
+          isAvailable: p.isAvailable !== undefined
+            ? Boolean(p.isAvailable)
+            : (p.is_available !== undefined ? Boolean(p.is_available) : (p.inStock !== undefined ? Boolean(p.inStock) : true)),
           pieces: p.pieces || p.nutritionFacts?.pieces || '',
           netWeight: p.netWeight || p.net_weight || p.nutritionFacts?.net_weight || p.nutritionFacts?.netWeight || '',
           shippingWeight: p.shippingWeight !== undefined && p.shippingWeight !== null && p.shippingWeight !== '' ? p.shippingWeight : (p.shipping_weight !== undefined && p.shipping_weight !== null && p.shipping_weight !== '' ? p.shipping_weight : (p.nutritionFacts?.shipping_weight || p.nutritionFacts?.shippingWeight || '')),
@@ -384,7 +385,9 @@ export default function AdminProductForm() {
             discountType: v.discountType || v.discount_type || 'none',
             discountValue: v.discountValue !== undefined && v.discountValue !== null ? v.discountValue : (v.discount_value !== undefined && v.discount_value !== null ? v.discount_value : ''),
             price: v.price !== undefined && v.price !== null ? v.price : '',
-            stock: v.stock !== undefined && v.stock !== null ? v.stock : (v.in_stock ? 50 : 0),
+            isAvailable: v.isAvailable !== undefined
+              ? Boolean(v.isAvailable)
+              : (v.is_available !== undefined ? Boolean(v.is_available) : (v.in_stock !== undefined ? Boolean(v.in_stock) : true)),
             shippingWeight: v.shippingWeight !== undefined && v.shippingWeight !== null ? v.shippingWeight : (v.shipping_weight !== undefined && v.shipping_weight !== null ? v.shipping_weight : ''),
             sku: v.sku || '',
           })),
@@ -417,11 +420,21 @@ export default function AdminProductForm() {
         const rawNutr = p.nutritionFacts || p.nutrition_facts || {};
         const nMap = {};
 
-        // Parse key-value entries. Internal fields stored in the same JSON are not nutrition rows —
-        // loading them as rows re-saved them (e.g. shipping weight kept reappearing on the product page).
-        const INTERNAL_NUTRITION_KEYS = ['pieces', 'variant_stocks', 'shipping_weight', 'shippingWeight', 'net_weight', 'base_price', 'discount_type', 'discount_value', '_seo', 'seo_metadata'];
-        Object.entries(rawNutr).forEach(([k, val]) => {
-          if (INTERNAL_NUTRITION_KEYS.includes(k)) return;
+        // Parse key-value entries in saved nutrition_order (postgres jsonb reorders keys).
+        const INTERNAL_NUTRITION_KEYS = ['pieces', 'variant_stocks', 'variant_order', 'nutrition_order', 'availability', 'shipping_weight', 'shippingWeight', 'net_weight', 'base_price', 'discount_type', 'discount_value', '_seo', 'seo_metadata'];
+        const rawEntries = Object.entries(rawNutr).filter(([k]) => !INTERNAL_NUTRITION_KEYS.includes(k));
+        const savedOrder = Array.isArray(p.nutritionOrder)
+          ? p.nutritionOrder
+          : (Array.isArray(rawNutr.nutrition_order) ? rawNutr.nutrition_order : []);
+        if (savedOrder.length > 0) {
+          const orderIdx = new Map(savedOrder.map((k, i) => [k, i]));
+          rawEntries.sort(([a], [b]) => {
+            const ia = orderIdx.has(a) ? orderIdx.get(a) : Number.MAX_SAFE_INTEGER;
+            const ib = orderIdx.has(b) ? orderIdx.get(b) : Number.MAX_SAFE_INTEGER;
+            return ia - ib;
+          });
+        }
+        rawEntries.forEach(([k, val]) => {
           if (val && typeof val === 'object' && val.value !== undefined) {
             nMap[k] = { label: val.label || k.replace(/_/g, ' '), value: val.value, unit: val.unit || 'g' };
           } else if (val !== undefined && val !== null && val !== '') {
@@ -659,6 +672,23 @@ export default function AdminProductForm() {
     setDropTargetNutritionKey(null);
   };
 
+  /**
+   * Moves a configured nutrition card up (-1) or down (+1) by one position.
+   */
+  const handleMoveNutritionField = (index, direction) => {
+    const entries = Object.entries(nutritionMap);
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= entries.length) return;
+    const updated = [...entries];
+    const [moved] = updated.splice(index, 1);
+    updated.splice(targetIdx, 0, moved);
+    const reorderedMap = {};
+    updated.forEach(([k, v]) => {
+      reorderedMap[k] = v;
+    });
+    setNutritionMap(reorderedMap);
+  };
+
   // Secondary Keywords Handlers
   const addSingleSecondaryKeyword = () => {
     const clean = newSecondaryKeywordInput.trim();
@@ -785,7 +815,7 @@ export default function AdminProductForm() {
           discountType: 'none',
           discountValue: '',
           price: '',
-          stock: '',
+          isAvailable: true,
           shippingWeight: '',
           sku: '',
         },
@@ -905,10 +935,6 @@ export default function AdminProductForm() {
         toast.error('Please enter a base price or add at least one variant.');
         return;
       }
-      if (formData.stock === '' || formData.stock === null || formData.stock === undefined) {
-        toast.error('Please enter total stock for this product.');
-        return;
-      }
     }
 
     setLoading(true);
@@ -935,7 +961,8 @@ export default function AdminProductForm() {
         discountValue: v.discountValue !== '' && v.discountValue !== null && v.discountValue !== undefined ? Number(v.discountValue) : 0,
         discount_value: v.discountValue !== '' && v.discountValue !== null && v.discountValue !== undefined ? Number(v.discountValue) : 0,
         price: finalPrice,
-        stock: v.stock !== '' && v.stock !== null && v.stock !== undefined ? Number(v.stock) : 50,
+        isAvailable: v.isAvailable !== false,
+        is_available: v.isAvailable !== false,
         shippingWeight: shipWeight,
         shipping_weight: shipWeight,
         sku: v.sku || '',
@@ -969,6 +996,7 @@ export default function AdminProductForm() {
       seo_slug: formData.seo_slug ? formData.seo_slug.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') : '',
       nutritionFacts: {
         ...nutritionMap,
+        nutrition_order: Object.keys(nutritionMap),
         variant_order: updatedPayloadVariants.map((v) => v.id || v.name || v.weight),
         pieces: formData.pieces ? String(formData.pieces).trim() : '',
         net_weight: formData.netWeight ? String(formData.netWeight).trim() : '',
@@ -982,7 +1010,8 @@ export default function AdminProductForm() {
       basePrice: basePriceNum,
       discountType: formData.discountType || 'none',
       discountValue: Number(formData.discountValue) || 0,
-      stock: formData.stock !== '' && formData.stock !== null ? Number(formData.stock) : (isVariantProduct ? formData.variants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0) : null),
+      isAvailable: formData.isAvailable !== false,
+      is_available: formData.isAvailable !== false,
       // Always include both category_id (UUID) and category (slug) for canonical mapping
       category_id: formData.category_id || '',
       category: formData.category || '',
@@ -1230,6 +1259,52 @@ export default function AdminProductForm() {
                   <option value="true">🔥 YES (Bestseller Section)</option>
                   <option value="false">NO (Standard Item)</option>
                 </select>
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.74rem', fontWeight: '800', color: '#4A3B2E', display: 'block', marginBottom: '0.45rem', textTransform: 'uppercase' }}>
+                  Product Availability
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={formData.isAvailable !== false}
+                    onClick={() => setFormData({ ...formData, isAvailable: !(formData.isAvailable !== false) })}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.55rem',
+                      padding: '0.55rem 0.95rem',
+                      borderRadius: '10px',
+                      border: formData.isAvailable !== false ? '1.5px solid #2F6B3A' : '1.5px solid #C62828',
+                      backgroundColor: formData.isAvailable !== false ? '#E3EEDC' : '#FEE2E2',
+                      color: formData.isAvailable !== false ? '#166534' : '#991B1B',
+                      fontWeight: '800',
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                      width: '100%',
+                      justifyContent: 'space-between',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                      <span
+                        style={{
+                          width: '9px',
+                          height: '9px',
+                          borderRadius: '50%',
+                          backgroundColor: formData.isAvailable !== false ? '#16A34A' : '#DC2626',
+                          display: 'inline-block',
+                        }}
+                      />
+                      {formData.isAvailable !== false ? 'Available' : 'Unavailable'}
+                    </span>
+                    <span style={{ fontSize: '0.68rem', opacity: 0.85, textTransform: 'uppercase' }}>
+                      {formData.isAvailable !== false ? 'Click to Pause' : 'Click to Enable'}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1682,13 +1757,15 @@ export default function AdminProductForm() {
                     Configured Nutrition Values &amp; Units
                   </label>
                   <span style={{ fontSize: '0.7rem', color: '#8C5E38', fontStyle: 'italic', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                    <GripVertical size={12} /> Drag cards to reorder display on Product Detail page
+                    <GripVertical size={12} /> Drag cards or use arrows to reorder display on Product Detail page
                   </span>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.85rem' }}>
-                  {Object.entries(nutritionMap).map(([key, nObj], idx) => {
+                  {Object.entries(nutritionMap).map(([key, nObj], idx, entriesArr) => {
                     const isDragging = draggedNutritionKey === key;
                     const isDropTarget = dropTargetNutritionKey === key && !isDragging;
+                    const isFirst = idx === 0;
+                    const isLast = idx === entriesArr.length - 1;
                     return (
                       <div
                         key={key}
@@ -1714,19 +1791,78 @@ export default function AdminProductForm() {
                           boxShadow: isDropTarget ? '0 0 10px rgba(47, 107, 58, 0.2)' : 'none',
                         }}
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', fontWeight: '800', color: '#21150F', cursor: 'grab' }} title="Drag to reorder">
                             <GripVertical size={13} style={{ color: '#8C5E38', opacity: 0.8 }} />
                             <span style={{ color: '#8C5E38', fontSize: '0.7rem' }}>#{idx + 1}</span>
                             <span>{nObj.label}</span>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => removeNutritionField(key)}
-                            style={{ background: 'none', border: 'none', color: '#C62828', cursor: 'pointer', fontSize: '0.72rem', fontWeight: '700' }}
+                          <div
+                            style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onTouchStart={(e) => e.stopPropagation()}
                           >
-                            Remove
-                          </button>
+                            <button
+                              type="button"
+                              disabled={isFirst}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveNutritionField(idx, -1);
+                              }}
+                              aria-label={`Move ${nObj.label} up`}
+                              title="Move Up"
+                              style={{
+                                background: 'none',
+                                border: '1px solid rgba(231, 222, 213, 0.75)',
+                                borderRadius: '6px',
+                                color: isFirst ? 'rgba(102, 90, 82, 0.35)' : '#21150F',
+                                cursor: isFirst ? 'default' : 'pointer',
+                                minWidth: '28px',
+                                minHeight: '28px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '2px',
+                              }}
+                            >
+                              <ArrowUp size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isLast}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveNutritionField(idx, 1);
+                              }}
+                              aria-label={`Move ${nObj.label} down`}
+                              title="Move Down"
+                              style={{
+                                background: 'none',
+                                border: '1px solid rgba(231, 222, 213, 0.75)',
+                                borderRadius: '6px',
+                                color: isLast ? 'rgba(102, 90, 82, 0.35)' : '#21150F',
+                                cursor: isLast ? 'default' : 'pointer',
+                                minWidth: '28px',
+                                minHeight: '28px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '2px',
+                              }}
+                            >
+                              <ArrowDown size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeNutritionField(key);
+                              }}
+                              style={{ background: 'none', border: 'none', color: '#C62828', cursor: 'pointer', fontSize: '0.72rem', fontWeight: '700', padding: '0.25rem 0.35rem' }}
+                            >
+                              Remove
+                            </button>
+                          </div>
                         </div>
 
                         <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center' }}>
@@ -1909,7 +2045,7 @@ export default function AdminProductForm() {
           {/* ================================================================== */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             <h3 style={{ fontSize: '0.92rem', color: '#C68A3A', fontWeight: '850', margin: 0, textTransform: 'uppercase', letterSpacing: '0.06em', borderBottom: '1px solid rgba(231, 222, 213, 0.65)', paddingBottom: '0.4rem' }}>
-              7. Pricing, Stock &amp; Pack Variants
+              7. Pricing, Availability &amp; Pack Variants
             </h3>
 
             {/* Pricing Controls Box */}
@@ -1975,21 +2111,8 @@ export default function AdminProductForm() {
               </div>
             </div>
 
-            {/* Stock, Pieces, Net Weight, Shipping Weight & SKU */}
+            {/* Pieces, Net Weight, Shipping Weight & SKU */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1.25rem' }}>
-              <div>
-                <label style={{ fontSize: '0.74rem', fontWeight: '800', color: '#4A3B2E', display: 'block', marginBottom: '0.45rem', textTransform: 'uppercase' }}>
-                  Total Stock Quantity
-                </label>
-                <input
-                  type="number"
-                  value={formData.stock}
-                  onChange={(e) => setFormData({ ...formData, stock: e.target.value })}
-                  placeholder="e.g. 100"
-                  className="admin-input"
-                />
-              </div>
-
               <div>
                 <label style={{ fontSize: '0.74rem', fontWeight: '800', color: '#4A3B2E', display: 'block', marginBottom: '0.45rem', textTransform: 'uppercase' }}>
                   Pieces / Pack Count
@@ -2056,7 +2179,7 @@ export default function AdminProductForm() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <div>
                   <h4 style={{ fontSize: '0.92rem', color: '#21150F', fontWeight: '800', margin: 0 }}>Pack Weight Variants</h4>
-                  <p style={{ fontSize: '0.74rem', color: '#665A52', margin: '0.15rem 0 0 0' }}>Configure individual variant pricing, discounts, stock, and shipping weight.</p>
+                  <p style={{ fontSize: '0.74rem', color: '#665A52', margin: '0.15rem 0 0 0' }}>Configure individual variant pricing, discounts, availability, and shipping weight.</p>
                   <span style={{ fontSize: '0.7rem', color: '#8C5E38', fontStyle: 'italic', display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.25rem' }}>
                     <GripVertical size={12} /> Drag variant cards using the grip handle to rearrange shop display order
                   </span>
@@ -2065,6 +2188,12 @@ export default function AdminProductForm() {
                   <Plus size={14} /> Add Variant Option
                 </button>
               </div>
+
+              {formData.isAvailable === false && (
+                <div style={{ fontSize: '0.76rem', fontWeight: '700', color: '#991B1B', background: '#FEE2E2', border: '1px solid #FCA5A5', borderRadius: '8px', padding: '0.55rem 0.85rem', marginBottom: '0.75rem' }}>
+                  Main product is currently marked <strong>Unavailable</strong>. Customers cannot purchase any variant until the main product is set to Available again (each variant&apos;s own saved toggle below is preserved).
+                </div>
+              )}
 
               {(!formData.variants || formData.variants.length === 0) && (
                 <div style={{ fontSize: '0.76rem', fontWeight: '700', color: '#B45309', background: 'rgba(234,179,8,0.1)', border: '1px solid rgba(234,179,8,0.35)', borderRadius: '8px', padding: '0.5rem 0.75rem' }}>
@@ -2135,6 +2264,21 @@ export default function AdminProductForm() {
                             </span>
                             <span style={{ fontSize: '0.82rem', fontWeight: '800', color: '#21150F' }}>
                               {v.name || `Variant ${index + 1}`} {v.weight ? `(${v.weight})` : ''} {v.price ? `— ₹${v.price}` : ''}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: '0.66rem',
+                                fontWeight: '800',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                backgroundColor: (formData.isAvailable === false || v.isAvailable === false) ? '#FEE2E2' : '#E3EEDC',
+                                color: (formData.isAvailable === false || v.isAvailable === false) ? '#991B1B' : '#166534',
+                                border: (formData.isAvailable === false || v.isAvailable === false) ? '1px solid #FCA5A5' : '1px solid #86EFAC',
+                              }}
+                            >
+                              {v.isAvailable === false
+                                ? 'Unavailable'
+                                : (formData.isAvailable === false ? 'Paused by Product' : 'Available')}
                             </span>
                           </div>
                           <button
@@ -2237,18 +2381,43 @@ export default function AdminProductForm() {
                           />
                         </div>
 
-                        {/* 7. Stock Quantity */}
+                        {/* 7. Variant Availability */}
                         <div>
-                          <label style={{ fontSize: '0.68rem', fontWeight: '800', color: '#4A3B2E', display: 'block', marginBottom: '0.35rem', textTransform: 'uppercase' }}>Stock Qty</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={v.stock !== undefined ? v.stock : ''}
-                            onChange={(e) => handleVariantChange(index, 'stock', e.target.value)}
-                            placeholder="50"
-                            className="admin-input"
-                            style={{ height: '38px', fontSize: '0.82rem', padding: '0.35rem 0.65rem', lineHeight: '1.4' }}
-                          />
+                          <label style={{ fontSize: '0.68rem', fontWeight: '800', color: '#4A3B2E', display: 'block', marginBottom: '0.35rem', textTransform: 'uppercase' }}>Availability</label>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={v.isAvailable !== false}
+                            onClick={() => handleVariantChange(index, 'isAvailable', !(v.isAvailable !== false))}
+                            style={{
+                              height: '38px',
+                              width: '100%',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '0.45rem',
+                              padding: '0.35rem 0.75rem',
+                              borderRadius: '8px',
+                              border: v.isAvailable !== false ? '1.5px solid #2F6B3A' : '1.5px solid #C62828',
+                              backgroundColor: v.isAvailable !== false ? '#E3EEDC' : '#FEE2E2',
+                              color: v.isAvailable !== false ? '#166534' : '#991B1B',
+                              fontSize: '0.78rem',
+                              fontWeight: '800',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: '8px',
+                                height: '8px',
+                                borderRadius: '50%',
+                                backgroundColor: v.isAvailable !== false ? '#16A34A' : '#DC2626',
+                                display: 'inline-block',
+                              }}
+                            />
+                            {v.isAvailable !== false ? 'Available' : 'Unavailable'}
+                          </button>
                         </div>
 
                         {/* 8. Shipping Weight (g) */}

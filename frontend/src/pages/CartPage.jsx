@@ -25,6 +25,9 @@ export default function CartPage() {
     applyCoupon,
     removeCoupon,
     isFreeDelivery,
+    isCartItemAvailable,
+    hasUnavailableItems,
+    unavailableCartItems,
   } = useCart();
   const { calculateDeliveryFee } = useDelivery();
 
@@ -104,20 +107,39 @@ export default function CartPage() {
 
             {/* ── Left: Items List ── */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+              {hasUnavailableItems && (
+                <div style={{
+                  padding: '0.9rem 1.15rem',
+                  borderRadius: '14px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#991B1B',
+                  fontSize: '0.88rem',
+                  fontWeight: '700',
+                }}>
+                  {unavailableCartItems.length === 1
+                    ? '1 item in your cart is currently unavailable. Please remove it before checking out.'
+                    : `${unavailableCartItems.length} items in your cart are currently unavailable. Please remove them before checking out.`}
+                </div>
+              )}
 
               {/* Item Cards */}
-              {cartItems.map((item) => (
+              {cartItems.map((item) => {
+                const itemKey = item.cartItemId || item.key || item.id;
+                const itemAvailable = isCartItemAvailable(item);
+                return (
                 <div
-                  key={item.key || item.cartItemId || item.id}
+                  key={itemKey}
                   style={{
                     padding: '1.25rem',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '1.25rem',
-                    backgroundColor: '#FBF6ED',
+                    backgroundColor: itemAvailable ? '#FBF6ED' : '#FFF8F8',
                     borderRadius: '18px',
-                    border: '1px solid #E4D1B7',
+                    border: itemAvailable ? '1px solid #E4D1B7' : '1px solid rgba(220, 38, 38, 0.35)',
                     boxShadow: '0 4px 16px rgba(43, 20, 11, 0.04)',
+                    opacity: itemAvailable ? 1 : 0.85,
                   }}
                 >
                   <img src={item.image} alt={item.title} style={{ width: '84px', height: '84px', objectFit: 'cover', borderRadius: '12px', flexShrink: 0, border: '1px solid #E4D1B7' }} />
@@ -126,6 +148,11 @@ export default function CartPage() {
                     <h4 style={{ fontSize: '1.05rem', fontFamily: 'var(--font-serif)', color: '#2B140B', marginBottom: '0.2rem', fontWeight: '700' }}>
                       <Link to={`/shop/product/${item.slug || item.productId}`} style={{ color: 'inherit', textDecoration: 'none' }}>{item.title}</Link>
                     </h4>
+                    {!itemAvailable && (
+                      <div style={{ display: 'inline-block', fontSize: '0.72rem', fontWeight: '800', backgroundColor: '#FEE2E2', color: '#991B1B', border: '1px solid #FCA5A5', padding: '0.18rem 0.55rem', borderRadius: '6px', marginBottom: '0.4rem' }}>
+                        Temporarily Unavailable
+                      </div>
+                    )}
                     {(item.is_preorder || item.isPreorder) && (
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.72rem', backgroundColor: '#EAEFE5', color: '#2F6B3A', border: '1px solid #2F6B3A', padding: '0.2rem 0.5rem', borderRadius: '6px', fontWeight: '700', marginBottom: '0.4rem' }}>
                         <Calendar size={12} color="#2F6B3A" />
@@ -139,16 +166,16 @@ export default function CartPage() {
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', border: '1.5px solid #E4D1B7', borderRadius: '10px', backgroundColor: '#FFFFFF' }}>
-                        <button onClick={() => updateQuantity(item.key, -1)} style={{ padding: '0.3rem 0.55rem', background: 'none', color: '#2B140B', fontWeight: '700', cursor: 'pointer', border: 'none' }}>
+                        <button onClick={() => updateQuantity(itemKey, item.quantity - 1)} style={{ padding: '0.3rem 0.55rem', background: 'none', color: '#2B140B', fontWeight: '700', cursor: 'pointer', border: 'none' }}>
                           <Minus size={13} />
                         </button>
                         <span style={{ padding: '0 0.6rem', fontSize: '0.9rem', fontWeight: '800', color: '#2B140B' }}>{item.quantity}</span>
-                        <button onClick={() => updateQuantity(item.key, 1)} style={{ padding: '0.3rem 0.55rem', background: 'none', color: '#2B140B', fontWeight: '700', cursor: 'pointer', border: 'none' }}>
+                        <button onClick={() => updateQuantity(itemKey, item.quantity + 1)} disabled={!itemAvailable} style={{ padding: '0.3rem 0.55rem', background: 'none', color: !itemAvailable ? '#C4B5A7' : '#2B140B', fontWeight: '700', cursor: !itemAvailable ? 'not-allowed' : 'pointer', border: 'none' }}>
                           <Plus size={13} />
                         </button>
                       </div>
 
-                      <button onClick={() => removeFromCart(item.key)} style={{ background: 'none', color: '#C0392B', padding: '0.3rem', cursor: 'pointer', border: 'none' }} title="Remove item">
+                      <button onClick={() => removeFromCart(itemKey)} style={{ background: 'none', color: '#C0392B', padding: '0.3rem', cursor: 'pointer', border: 'none' }} title="Remove item">
                         <Trash2 size={16} />
                       </button>
                     </div>
@@ -216,7 +243,8 @@ export default function CartPage() {
                     ₹{item.totalPrice}
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.25rem' }}>
                 <button onClick={clearCart} style={{ background: 'none', color: '#C0392B', fontSize: '0.88rem', fontWeight: '700', cursor: 'pointer', border: 'none' }}>
@@ -318,18 +346,19 @@ export default function CartPage() {
               </div>
 
               <button
+                disabled={hasUnavailableItems}
                 onClick={() => {
-                  if (cartItems.length === 0) return;
+                  if (cartItems.length === 0 || hasUnavailableItems) return;
                   if (!user) {
                     navigate('/login', { state: { from: '/checkout' } });
                   } else {
                     navigate('/checkout');
                   }
                 }}
-                style={{ width: '100%', justifyContent: 'center', padding: '0.95rem', fontSize: '1.05rem', backgroundColor: '#2F6B3A', color: '#FFFFFF', border: 'none', borderRadius: '999px', fontWeight: '800', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', transition: 'all 0.2s ease', boxShadow: '0 4px 16px rgba(47, 107, 58, 0.25)' }}
+                style={{ width: '100%', justifyContent: 'center', padding: '0.95rem', fontSize: '1.05rem', backgroundColor: hasUnavailableItems ? '#9CA3AF' : '#2F6B3A', color: '#FFFFFF', border: 'none', borderRadius: '999px', fontWeight: '800', cursor: hasUnavailableItems ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', transition: 'all 0.2s ease', boxShadow: hasUnavailableItems ? 'none' : '0 4px 16px rgba(47, 107, 58, 0.25)' }}
               >
-                <span>Proceed to Checkout</span>
-                <ArrowRight size={18} />
+                <span>{hasUnavailableItems ? 'Remove Unavailable Items' : 'Proceed to Checkout'}</span>
+                {!hasUnavailableItems && <ArrowRight size={18} />}
               </button>
             </div>
           </div>

@@ -89,7 +89,7 @@ export default function VariantEditButton({ item, style = {} }) {
           <div role="radiogroup" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
             {variants.map((v) => {
               const isSelected = v.id === selectedId;
-              const outOfStock = v.inStock === false;
+              const isUnavailable = v.effectiveAvailable === false || v.isAvailable === false || v.is_available === false || v.inStock === false;
               const showMrp = Number(v.originalPrice) > Number(v.price);
               return (
                 <button
@@ -97,14 +97,14 @@ export default function VariantEditButton({ item, style = {} }) {
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
-                  disabled={outOfStock}
+                  disabled={isUnavailable}
                   onClick={() => setSelectedId(v.id)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: '0.65rem', width: '100%', textAlign: 'left',
-                    padding: '0.7rem 0.85rem', borderRadius: '12px', cursor: outOfStock ? 'not-allowed' : 'pointer',
+                    padding: '0.7rem 0.85rem', borderRadius: '12px', cursor: isUnavailable ? 'not-allowed' : 'pointer',
                     border: isSelected ? '2px solid #2F6B3A' : '1px solid rgba(120, 75, 40, 0.2)',
                     background: isSelected ? 'rgba(47, 107, 58, 0.07)' : '#FFFFFF',
-                    opacity: outOfStock ? 0.5 : 1, color: '#2A170F', fontSize: '0.85rem',
+                    opacity: isUnavailable ? 0.5 : 1, color: '#2A170F', fontSize: '0.85rem',
                   }}
                 >
                   <div style={{
@@ -113,7 +113,7 @@ export default function VariantEditButton({ item, style = {} }) {
                   }} />
                   <div style={{ flex: 1, fontWeight: 700 }}>
                     {v.name || v.weight}
-                    {outOfStock && <div style={{ fontSize: '0.7rem', color: '#B91C1C', fontWeight: 600 }}>Out of stock</div>}
+                    {isUnavailable && <div style={{ fontSize: '0.7rem', color: '#B91C1C', fontWeight: 600 }}>Temporarily Unavailable</div>}
                   </div>
                   <div style={{ textAlign: 'right', fontWeight: 800 }}>
                     ₹{v.price}

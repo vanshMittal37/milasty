@@ -30,6 +30,9 @@ export default function CartDrawer() {
     removeCoupon,
     grandTotal,
     isFreeDelivery,
+    isCartItemAvailable,
+    hasUnavailableItems,
+    unavailableCartItems,
   } = useCart();
 
   const [editingCustomizationItem, setEditingCustomizationItem] = useState(null);
@@ -296,6 +299,22 @@ export default function CartDrawer() {
           ) : (
             <>
               {/* ── CART ITEMS ── */}
+              {hasUnavailableItems && (
+                <div style={{
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: '12px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#991B1B',
+                  fontSize: '0.78rem',
+                  fontWeight: '700',
+                  lineHeight: 1.4,
+                }}>
+                  {unavailableCartItems.length === 1
+                    ? '1 item in your cart is currently unavailable. Please remove it to proceed with checkout.'
+                    : `${unavailableCartItems.length} items in your cart are currently unavailable. Please remove them to proceed with checkout.`}
+                </div>
+              )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {cartItems.map((item, idx) => {
                   const itemKey = item.cartItemId || item.key || item._id || item.id || `cart_item_${idx}`;
@@ -304,15 +323,16 @@ export default function CartDrawer() {
                     item.variantName && item.variantName !== 'default' && item.variantName !== 'Standard Pack'
                       ? item.variantName
                       : (item.variantName === 'Standard Pack' ? 'Standard Pack' : null);
-                  const isMaxStockReached = item.availableStock !== undefined && item.quantity >= item.availableStock;
+                  const itemAvailable = isCartItemAvailable(item);
                   return (
                     <div key={itemKey} style={{
                       display: 'flex', gap: '0.9rem', padding: '1rem',
                       borderRadius: '18px',
-                      background: '#FFFFFF',
-                      border: '1px solid rgba(120, 75, 40, 0.14)',
+                      background: itemAvailable ? '#FFFFFF' : '#FFF8F8',
+                      border: itemAvailable ? '1px solid rgba(120, 75, 40, 0.14)' : '1px solid rgba(220, 38, 38, 0.35)',
                       boxShadow: '0 4px 16px rgba(42, 23, 15, 0.05)',
                       alignItems: 'flex-start',
+                      opacity: itemAvailable ? 1 : 0.85,
                     }}>
                       {/* Item Image */}
                       <img src={item.image} alt={item.title} style={{
@@ -327,6 +347,11 @@ export default function CartDrawer() {
                           color: '#2A170F', margin: '0 0 0.18rem', lineHeight: '1.3',
                           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                         }}>{item.title}</h4>
+                        {!itemAvailable && (
+                          <div style={{ display: 'inline-block', fontSize: '0.68rem', fontWeight: '800', backgroundColor: '#FEE2E2', color: '#991B1B', border: '1px solid #FCA5A5', padding: '0.12rem 0.45rem', borderRadius: '6px', marginBottom: '0.28rem' }}>
+                            Temporarily Unavailable
+                          </div>
+                        )}
                         {(item.is_preorder || item.isPreorder) && (
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.65rem', backgroundColor: 'rgba(47, 107, 58, 0.1)', color: '#2F6B3A', border: '1px solid rgba(47, 107, 58, 0.25)', padding: '0.12rem 0.4rem', borderRadius: '4px', fontWeight: '700', marginBottom: '0.28rem' }}>
                             <Calendar size={9} color="#2F6B3A" />
@@ -354,8 +379,8 @@ export default function CartDrawer() {
                             <span style={{ padding: '0 0.45rem', fontSize: '0.86rem', fontWeight: '800', color: '#2A170F', minWidth: '18px', textAlign: 'center' }}>
                               {item.quantity}
                             </span>
-                            <button onClick={() => updateQuantity(itemKey, item.quantity + 1)} disabled={isMaxStockReached} aria-label="Increase Quantity"
-                              style={{ padding: '0.3rem 0.55rem', background: 'none', border: 'none', color: isMaxStockReached ? 'rgba(120, 75, 40, 0.3)' : '#2A170F', cursor: isMaxStockReached ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center' }}>
+                            <button onClick={() => updateQuantity(itemKey, item.quantity + 1)} disabled={!itemAvailable} aria-label="Increase Quantity"
+                              style={{ padding: '0.3rem 0.55rem', background: 'none', border: 'none', color: !itemAvailable ? 'rgba(120, 75, 40, 0.3)' : '#2A170F', cursor: !itemAvailable ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center' }}>
                               <Plus size={12} />
                             </button>
                           </div>
@@ -367,9 +392,6 @@ export default function CartDrawer() {
                             </button>
                           </div>
                         </div>
-                        {isMaxStockReached && (
-                          <div style={{ fontSize: '0.67rem', color: '#b78103', marginTop: '0.28rem', fontWeight: '600' }}>Max available quantity reached</div>
-                        )}
 
                         {/* Per-Item Customization — only shows if product has customization enabled from admin */}
                         {item.allow_customization && (
@@ -581,9 +603,14 @@ export default function CartDrawer() {
 
             {/* Proceed to Checkout CTA */}
             <button
+              disabled={hasUnavailableItems}
               onClick={() => {
                 if (cartItems.length === 0) {
                   showToast('Your cart is empty.');
+                  return;
+                }
+                if (hasUnavailableItems) {
+                  showToast('Please remove unavailable items before proceeding to checkout.');
                   return;
                 }
                 setIsCartOpen(false);
@@ -595,16 +622,16 @@ export default function CartDrawer() {
               }}
               style={{
                 width: '100%', padding: '1.05rem', fontSize: '0.9rem',
-                backgroundColor: '#2F6B3A',
+                backgroundColor: hasUnavailableItems ? '#9CA3AF' : '#2F6B3A',
                 color: '#FFFFFF', border: 'none',
-                borderRadius: '999px', fontWeight: '800', cursor: 'pointer',
+                borderRadius: '999px', fontWeight: '800', cursor: hasUnavailableItems ? 'not-allowed' : 'pointer',
                 display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.6rem',
                 textTransform: 'uppercase', letterSpacing: '0.1em',
-                boxShadow: '0 6px 20px rgba(47, 107, 58, 0.35)', transition: 'all 0.25s ease',
+                boxShadow: hasUnavailableItems ? 'none' : '0 6px 20px rgba(47, 107, 58, 0.35)', transition: 'all 0.25s ease',
               }}
             >
-              <span>Proceed to Checkout</span>
-              <ArrowRight size={16} />
+              <span>{hasUnavailableItems ? 'Remove Unavailable Items' : 'Proceed to Checkout'}</span>
+              {!hasUnavailableItems && <ArrowRight size={16} />}
             </button>
 
             <div style={{ textAlign: 'center', marginTop: '0.8rem', fontSize: '0.78rem', color: '#634B3B', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>

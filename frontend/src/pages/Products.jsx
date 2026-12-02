@@ -36,14 +36,18 @@ export default function Products() {
 
   // Find the featured product (Signature Trio Box or first item)
   const featuredProduct = products.find(p => p.category === 'starter') || products[0];
+  const isFeaturedUnavailable = featuredProduct
+    ? (featuredProduct.isAvailable === false || featuredProduct.is_available === false || featuredProduct.inStock === false ||
+       (featuredProduct.variants?.[0] && featuredProduct.variants[0].effectiveAvailable === false))
+    : false;
 
   const handleAddFeaturedToCart = async () => {
-    if (!featuredProduct) return;
+    if (!featuredProduct || isFeaturedUnavailable) return;
     setFeaturedBtnText('Adding...');
     try {
       const selectedVariant = featuredProduct.variants?.[0] || { name: 'Standard Pack', weight: 'Trial Pack', price: 599 };
-      await addToCart(featuredProduct, selectedVariant);
-      setFeaturedBtnText('✓ Added');
+      const added = await addToCart(featuredProduct, selectedVariant);
+      setFeaturedBtnText(added === false ? 'Currently Unavailable' : '✓ Added');
       setTimeout(() => setFeaturedBtnText('Add to Cart'), 1500);
     } catch (e) {
       setFeaturedBtnText('Unable to add');
@@ -278,11 +282,24 @@ export default function Products() {
                 <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
                   <button 
                     onClick={handleAddFeaturedToCart}
+                    disabled={isFeaturedUnavailable}
                     className="btn-primary" 
-                    style={{ padding: '0.9rem 2.25rem', fontSize: '0.9rem', backgroundColor: 'var(--primary-dark)', color: 'var(--bg-main)', border: 'none', borderRadius: '12px', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
+                    style={{
+                      padding: '0.9rem 2.25rem',
+                      fontSize: '0.9rem',
+                      backgroundColor: isFeaturedUnavailable ? '#D5C5B2' : 'var(--primary-dark)',
+                      color: isFeaturedUnavailable ? '#6B584C' : 'var(--bg-main)',
+                      border: 'none',
+                      borderRadius: '12px',
+                      fontWeight: '800',
+                      cursor: isFeaturedUnavailable ? 'not-allowed' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                    }}
                   >
                     <ShoppingBag size={15} />
-                    <span>{featuredBtnText}</span>
+                    <span>{isFeaturedUnavailable ? 'Currently Unavailable' : featuredBtnText}</span>
                   </button>
                   <Link 
                     to={`/product/${featuredProduct.slug}`} 

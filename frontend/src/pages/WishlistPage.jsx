@@ -27,12 +27,18 @@ export default function WishlistPage() {
   const handleAddAllToCart = async () => {
     if (wishlistItems.length === 0) return;
     try {
+      let addedCount = 0;
       for (const item of wishlistItems) {
         const variant = item.variants?.[0] || item;
-        await addToCart(item, variant, 1);
+        const ok = await addToCart(item, variant, 1);
+        if (ok !== false) addedCount++;
       }
       if (showToast) {
-        showToast(`✓ Added all saved bakes to your cart`, 'success');
+        if (addedCount > 0) {
+          showToast(`✓ Added ${addedCount} available ${addedCount === 1 ? 'item' : 'items'} to your cart`, 'success');
+        } else {
+          showToast('Saved items are currently unavailable.', 'warning');
+        }
       }
     } catch (e) {
       // Continue

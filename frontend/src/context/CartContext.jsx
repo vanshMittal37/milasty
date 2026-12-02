@@ -177,9 +177,28 @@ export const CartProvider = ({ children }) => {
   };
 
   const addToCart = async (product, variant, qty = 1, customizationNote = '') => {
-    if (!product) return;
+    if (!product) return false;
 
+    const isProdAvailable =
+      product.isAvailable !== false &&
+      product.is_available !== false &&
+      product.inStock !== false;
     const selectedVariant = variant || (product.variants && product.variants[0]) || {};
+    const hasVariant = Boolean(variant || (product.variants && product.variants[0]));
+    const isVariantAvailable = !hasVariant
+      ? true
+      : selectedVariant.effectiveAvailable !== undefined
+      ? Boolean(selectedVariant.effectiveAvailable)
+      : (isProdAvailable &&
+         selectedVariant.isAvailable !== false &&
+         selectedVariant.is_available !== false &&
+         selectedVariant.in_stock !== false);
+
+    if (!isProdAvailable || !isVariantAvailable) {
+      showToast('This item is currently unavailable.');
+      return false;
+    }
+
     const unitPrice = selectedVariant.price !== undefined ? Number(selectedVariant.price) : Number(product.price || 0);
     const variantName = selectedVariant.name || selectedVariant.variantName || product.netWeight || product.net_weight || 'Standard Pack';
     const variantId = selectedVariant.id || selectedVariant._id || (selectedVariant.name ? variantName : 'base');
@@ -322,25 +341,81 @@ export const CartProvider = ({ children }) => {
     await persistCartChanges(updatedList);
   };
 
-  // Available variants per product in the cart (productId -> variants[]), used to let customers
-  // switch pack size from the cart/checkout. Fetched once per product.
-  const [productVariants, setProductVariants] = useState({});
-  const requestedVariantIdsRef = useRef(new Set());
-  useEffect(() => {
-    const missing = [...new Set(cartItems.map((i) => i.productId || i.product_id).filter(Boolean))]
-      .filter((id) => !requestedVariantIdsRef.current.has(id));
-    missing.forEach((id) => {
-      requestedVariantIdsRef.current.add(id);
-      api.get(`/products/${id}`)
-        .then((res) => {
-          const variants = Array.isArray(res.data?.variants) ? res.data.variants : [];
-          setProductVariants((prev) => ({ ...prev, [id]: variants }));
-        })
-        .catch(() => requestedVariantIdsRef.current.delete(id));
-    });
+  // Live catalog details per product in the cart (productId -> { isAvailable, variants }),
+  // used to switch pack sizes and detect items marked unavailable after being added to cart.
+  const [productCatalogMap, setProductCatalogMap] = useState({});
+  const requestedCatalogIdsRef = useRef(new Set());
+
+  const refreshCartAvailability = useCallback(async (force = false) => {
+    const productIds = [...new Set(cartItems.map((i) => i.productId || i.product_id).filter(Boolean))];
+    const targetIds = force
+      ? productIds
+      : productIds.filter((id) => !requestedCatalogIdsRef.current.has(id));
+    if (targetIds.length === 0) return {};
+
+    const results = {};
+    await Promise.all(
+      targetIds.map(async (id) => {
+        requestedCatalogIdsRef.current.add(id);
+        try {
+          const res = await api.get(`/products/${id}`);
+          const p = res.data;
+          if (p) {
+            const isAvailable = p.isAvailable !== false && p.is_available !== false && p.inStock !== false;
+            const variants = Array.isArray(p.variants) ? p.variants : [];
+            results[id] = { isAvailable, variants };
+          }
+        } catch {
+          requestedCatalogIdsRef.current.delete(id);
+        }
+      })
+    );
+
+    if (Object.keys(results).length > 0) {
+      setProductCatalogMap((prev) => ({ ...prev, ...results }));
+    }
+    return results;
   }, [cartItems]);
 
-  const getVariantsForItem = (item) => productVariants[item.productId || item.product_id] || [];
+  useEffect(() => {
+    refreshCartAvailability(false);
+  }, [refreshCartAvailability]);
+
+  useEffect(() => {
+    if (isCartOpen) {
+      refreshCartAvailability(true);
+    }
+  }, [isCartOpen, refreshCartAvailability]);
+
+  const getVariantsForItem = (item) => {
+    const info = productCatalogMap[item.productId || item.product_id];
+    return info ? info.variants || [] : [];
+  };
+
+  const isCartItemAvailable = useCallback((item, overrideMap = null) => {
+    const pId = item.productId || item.product_id;
+    const map = overrideMap || productCatalogMap;
+    const info = map[pId];
+    if (!info) return true;
+    if (info.isAvailable === false) return false;
+
+    const variants = info.variants || [];
+    if (variants.length > 0) {
+      const targetVId = item.variantId || item.variant_id;
+      const targetVName = String(item.variantName || item.variant_name || '').trim().toLowerCase();
+      const matched = variants.find((v) =>
+        (targetVId && String(v.id || v._id) === String(targetVId)) ||
+        (targetVName && String(v.name || v.weight || '').trim().toLowerCase() === targetVName)
+      );
+      if (matched) {
+        return matched.effectiveAvailable !== false && matched.isAvailable !== false && matched.is_available !== false;
+      }
+    }
+    return true;
+  }, [productCatalogMap]);
+
+  const unavailableCartItems = cartItems.filter((item) => !isCartItemAvailable(item));
+  const hasUnavailableItems = unavailableCartItems.length > 0;
 
   // Switch a cart line to another variant of the same product. If the cart already holds that
   // variant (with the same special instruction), the two lines are merged.
@@ -348,6 +423,17 @@ export const CartProvider = ({ children }) => {
     if (!targetId || !variant) return;
     const source = cartItems.find((item) => item.cartItemId === targetId);
     if (!source) return;
+
+    const prodInfo = productCatalogMap[source.productId || source.product_id];
+    if (
+      (prodInfo && prodInfo.isAvailable === false) ||
+      variant.effectiveAvailable === false ||
+      variant.isAvailable === false ||
+      variant.is_available === false
+    ) {
+      showToast('This variant is temporarily unavailable.');
+      return;
+    }
 
     const unitPrice = Number(variant.price || 0);
     const newVariantId = variant.id || variant._id || null;
@@ -558,6 +644,10 @@ export const CartProvider = ({ children }) => {
         amountForFreeDelivery,
         getVariantsForItem,
         changeCartItemVariant,
+        isCartItemAvailable,
+        unavailableCartItems,
+        hasUnavailableItems,
+        refreshCartAvailability,
       }}
     >
       {children}

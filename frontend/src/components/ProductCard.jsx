@@ -8,12 +8,23 @@ import PriceDisplay from './PriceDisplay';
 export default function ProductCard({ product }) {
   const { cartItems, addToCart, updateQuantity, removeFromCart } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
+  const isProductAvailable =
+    product?.isAvailable !== false &&
+    product?.is_available !== false &&
+    product?.inStock !== false;
+
+  const isVariantSelectable = (v) => {
+    if (!v) return isProductAvailable;
+    if (v.effectiveAvailable !== undefined) return Boolean(v.effectiveAvailable);
+    return isProductAvailable && v.isAvailable !== false && v.is_available !== false && v.in_stock !== false;
+  };
+
   const defaultVariantIndex = (() => {
     if (!product?.variants || product.variants.length === 0) return 0;
-    const inStock = product.variants
+    const availablePool = product.variants
       .map((v, idx) => ({ ...v, idx }))
-      .filter((v) => (v.stock !== undefined ? v.stock : 50) > 0 && Number(v.price) > 0);
-    const pool = inStock.length > 0 ? inStock : product.variants.map((v, idx) => ({ ...v, idx }));
+      .filter((v) => isVariantSelectable(v) && Number(v.price) > 0);
+    const pool = availablePool.length > 0 ? availablePool : product.variants.map((v, idx) => ({ ...v, idx }));
     if (pool.length === 0) return 0;
     const lowest = pool.reduce((min, curr) => (Number(curr.price) < Number(min.price) ? curr : min), pool[0]);
     return lowest.idx;
@@ -27,10 +38,10 @@ export default function ProductCard({ product }) {
   const selectedVariant = product?.variants?.[selectedVariantIndex] || product?.variants?.[0] || {};
   const wishlisted = isInWishlist(product?._id || product?.id || product?.slug);
 
-  const maxStock = selectedVariant?.stock !== undefined && selectedVariant?.stock !== null
-    ? Number(selectedVariant.stock)
-    : (product?.stock !== undefined && product?.stock !== null ? Number(product.stock) : 50);
-  const isOutOfStock = maxStock <= 0 || selectedVariant?.inStock === false || product?.inStock === false;
+  const hasVariant = Boolean(product?.variants && product.variants.length > 0);
+  const isCurrentlyUnavailable = hasVariant
+    ? (!isProductAvailable || !isVariantSelectable(selectedVariant))
+    : !isProductAvailable;
 
   // Real-time synchronization with cart state
   const pId = product?._id || product?.id || product?.slug;
@@ -71,8 +82,7 @@ export default function ProductCard({ product }) {
   const handleCartIncrement = (e) => {
     e.stopPropagation();
     e.preventDefault();
-    if (!cartItem) return;
-    if (cartQuantity >= maxStock) return;
+    if (!cartItem || isCurrentlyUnavailable) return;
     const targetId = cartItem.cartItemId || cartItem.id || cartItem._id;
     updateQuantity(targetId, cartQuantity + 1);
   };
@@ -82,11 +92,11 @@ export default function ProductCard({ product }) {
       e.stopPropagation();
       e.preventDefault();
     }
-    if (isOutOfStock) return;
+    if (isCurrentlyUnavailable) return;
     setBtnText('Adding...');
     try {
-      await addToCart(product, selectedVariant, 1);
-      setBtnText('✓ Added');
+      const added = await addToCart(product, selectedVariant, 1);
+      setBtnText(added === false ? 'Unavailable' : '✓ Added');
       setTimeout(() => setBtnText('Add'), 1500);
     } catch (err) {
       setBtnText('Unable to add');
@@ -116,7 +126,8 @@ export default function ProductCard({ product }) {
         border: 'var(--card-border)',
         boxShadow: 'var(--card-shadow)',
         transition: 'all 0.25s ease',
-        position: 'relative'
+        position: 'relative',
+        opacity: !isProductAvailable ? 0.72 : 1,
       }}
       onMouseOver={(e) => {
         e.currentTarget.style.transform = 'translateY(-3px)';
@@ -193,8 +204,42 @@ export default function ProductCard({ product }) {
           <Heart size={15} fill={wishlisted ? '#2F6B3A' : 'none'} color={wishlisted ? '#2F6B3A' : 'var(--text-heading)'} />
         </button>
 
-        {/* Dynamic Badges — first badge the admin selected (no Bestseller badge: that is the dropdown's job) */}
-        {(() => {
+        {/* Dynamic Badges — Temporarily Unavailable takes precedence when product is unavailable */}
+        {!isProductAvailable ? (
+          <div
+            className="card-badge-wrap"
+            style={{
+              position: 'absolute',
+              top: '10px',
+              left: '10px',
+              display: 'flex',
+              alignItems: 'center',
+              zIndex: 10,
+              pointerEvents: 'none',
+            }}
+          >
+            <span
+              className="card-badge-span"
+              style={{
+                fontSize: '0.62rem',
+                fontWeight: '800',
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                color: '#991B1B',
+                backgroundColor: '#FEE2E2',
+                border: '1px solid #FCA5A5',
+                padding: '0.25rem 0.6rem',
+                borderRadius: '999px',
+                boxShadow: '0 2px 6px rgba(70, 40, 20, 0.08)',
+                lineHeight: '1.1',
+                whiteSpace: 'nowrap',
+                display: 'inline-block',
+              }}
+            >
+              Temporarily Unavailable
+            </span>
+          </div>
+        ) : (() => {
           const badges = Array.isArray(product.badges) ? product.badges.filter((b) => b && !/best\s*seller/i.test(String(b))) : [];
           const shown = badges[0];
           if (!shown) return null;
@@ -288,8 +333,7 @@ export default function ProductCard({ product }) {
               {product.variants.map((v, vIdx) => {
                 const variantLabel = `${v.name || 'Pack'} — ₹${v.price}`;
                 const isSelected = selectedVariantIndex === vIdx;
-                const vStock = v.stock !== undefined && v.stock !== null ? Number(v.stock) : 50;
-                const isOutOfStock = vStock <= 0 || v.inStock === false;
+                const isVUnavailable = !isVariantSelectable(v);
 
                 return (
                   <button
@@ -311,9 +355,9 @@ export default function ProductCard({ product }) {
                       cursor: 'pointer',
                       transition: 'all 0.15s ease',
                       lineHeight: '1.2',
-                      opacity: isOutOfStock ? 0.6 : 1,
+                      opacity: isVUnavailable ? 0.55 : 1,
                     }}
-                    title={isOutOfStock ? `${v.name || 'Pack'} (Out of Stock)` : variantLabel}
+                    title={isVUnavailable ? `${v.name || 'Pack'} (Temporarily Unavailable)` : variantLabel}
                   >
                     {variantLabel}
                   </button>
@@ -392,21 +436,28 @@ export default function ProductCard({ product }) {
               />
 
               <div className="card-cta-wrap" style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexShrink: 0, marginLeft: 'auto' }}>
-                {isOutOfStock ? (
-                  <span
+                {isCurrentlyUnavailable ? (
+                  <button
+                    type="button"
+                    disabled
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                    }}
                     style={{
-                      padding: '0.35rem 0.65rem',
-                      fontSize: '0.74rem',
+                      padding: '0.38rem 0.68rem',
+                      fontSize: '0.72rem',
                       borderRadius: '999px',
-                      backgroundColor: 'var(--card-inner-bg)',
-                      color: 'var(--text-muted)',
-                      border: '1px solid var(--card-border-color)',
-                      fontWeight: '750',
+                      backgroundColor: '#EAE0D2',
+                      color: '#7C6958',
+                      border: '1px solid #D5C5B2',
+                      fontWeight: '800',
                       whiteSpace: 'nowrap',
+                      cursor: 'not-allowed',
                     }}
                   >
-                    Out of Stock
-                  </span>
+                    Currently Unavailable
+                  </button>
                 ) : cartQuantity > 0 ? (
                   /* In-Cart Two-Way Synchronized Stepper */
                   <div
@@ -465,28 +516,26 @@ export default function ProductCard({ product }) {
                     <button
                       type="button"
                       onClick={handleCartIncrement}
-                      disabled={cartQuantity >= maxStock}
                       aria-label="Increase quantity"
                       style={{
                         width: '26px',
                         height: '26px',
                         borderRadius: '50%',
                         border: 'none',
-                        backgroundColor: cartQuantity >= maxStock ? 'rgba(255, 255, 255, 0.05)' : 'rgba(255, 255, 255, 0.15)',
+                        backgroundColor: 'rgba(255, 255, 255, 0.15)',
                         color: '#FFFFFF',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        cursor: cartQuantity >= maxStock ? 'not-allowed' : 'pointer',
-                        opacity: cartQuantity >= maxStock ? 0.5 : 1,
+                        cursor: 'pointer',
                         padding: 0,
                         transition: 'background-color 0.15s',
                       }}
                       onMouseOver={(e) => {
-                        if (cartQuantity < maxStock) e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.3)';
+                        e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.3)';
                       }}
                       onMouseOut={(e) => {
-                        if (cartQuantity < maxStock) e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.15)';
+                        e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.15)';
                       }}
                     >
                       <Plus size={13} strokeWidth={3} />

@@ -5,7 +5,6 @@ import api from '../../api/axios';
 import PriceDisplay from '../../components/PriceDisplay';
 import ConfirmationModal from '../../components/ConfirmationModal';
 import { useToast } from '../../context/ToastContext';
-import { LOW_STOCK_THRESHOLD } from '../../config/constants';
 
 export default function AdminProductList() {
   const [products, setProducts] = useState([]);
@@ -13,6 +12,7 @@ export default function AdminProductList() {
   const [search, setSearch] = useState('');
   const [deleteTargetId, setDeleteTargetId] = useState(null);
   const [savingOrder, setSavingOrder] = useState(false);
+  const [togglingId, setTogglingId] = useState(null);
   const [dragIndex, setDragIndex] = useState(null);
   const [overIndex, setOverIndex] = useState(null);
   const touchDrag = useRef(null);
@@ -88,6 +88,41 @@ export default function AdminProductList() {
     }
   };
 
+  const handleToggleAvailability = async (product) => {
+    const pid = product._id || product.id;
+    const currentlyAvailable = product.isAvailable !== false && product.is_available !== false && product.inStock !== false;
+    const nextAvailable = !currentlyAvailable;
+    setTogglingId(pid);
+    setProducts((prev) =>
+      prev.map((item) =>
+        (item._id || item.id) === pid
+          ? {
+              ...item,
+              isAvailable: nextAvailable,
+              is_available: nextAvailable,
+              inStock: nextAvailable,
+              variants: Array.isArray(item.variants)
+                ? item.variants.map((v) => ({
+                    ...v,
+                    effectiveAvailable: nextAvailable && v.isAvailable !== false && v.is_available !== false,
+                    inStock: nextAvailable && v.isAvailable !== false && v.is_available !== false,
+                  }))
+                : [],
+            }
+          : item
+      )
+    );
+    try {
+      await api.patch(`/products/${pid}/availability`, { isAvailable: nextAvailable });
+      toast.success(`${product.title} marked as ${nextAvailable ? 'Available' : 'Unavailable'}.`);
+    } catch (e) {
+      fetchProducts();
+      toast.error(e.response?.data?.message || 'Failed to update product availability.');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
 
@@ -151,28 +186,29 @@ export default function AdminProductList() {
                 <th>SKU</th>
                 <th>Pricing</th>
                 <th>Variants</th>
-                <th>Stock Level</th>
+                <th>Availability</th>
                 <th>Status</th>
                 <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {products.map((p, index) => {
+                const pid = p._id || p.id;
                 const hasVariants = Array.isArray(p.variants) && p.variants.length > 0;
-                let lowStockVariantCount = 0;
-                let outOfStockVariantCount = 0;
-                let totalVariantStock = 0;
+                const isProductAvailable = p.isAvailable !== false && p.is_available !== false && p.inStock !== false;
+                let availableVariantCount = 0;
+                let unavailableVariantCount = 0;
 
                 if (hasVariants) {
                   p.variants.forEach((v) => {
-                    const stk = Number(v.stock !== undefined && v.stock !== null ? v.stock : (v.in_stock ? 50 : 0));
-                    totalVariantStock += stk;
-                    if (stk === 0) outOfStockVariantCount++;
-                    else if (stk <= LOW_STOCK_THRESHOLD) lowStockVariantCount++;
+                    const ownAvail = v.isAvailable !== undefined
+                      ? Boolean(v.isAvailable)
+                      : (v.is_available !== undefined ? Boolean(v.is_available) : (v.in_stock !== false));
+                    if (ownAvail) availableVariantCount++;
+                    else unavailableVariantCount++;
                   });
                 }
 
-                const productStock = Number(p.stock !== undefined && p.stock !== null ? p.stock : totalVariantStock);
                 const displayPrice = p.price || p.variants?.[0]?.price || 0;
                 const displayOrigPrice = p.originalPrice || p.variants?.[0]?.originalPrice || displayPrice;
 
@@ -232,31 +268,46 @@ export default function AdminProductList() {
                           <span style={{ fontWeight: '800', color: '#21150F', fontSize: '0.82rem' }}>
                             {p.variants.length} {p.variants.length === 1 ? 'Variant' : 'Variants'}
                           </span>
-                          {lowStockVariantCount > 0 && (
-                            <span style={{ fontSize: '0.68rem', color: '#F59E0B', fontWeight: '700' }}>
-                              {lowStockVariantCount} Low Stock
-                            </span>
-                          )}
-                          {outOfStockVariantCount > 0 && (
-                            <span style={{ fontSize: '0.68rem', color: '#C62828', fontWeight: '700' }}>
-                              {outOfStockVariantCount} Out of Stock
-                            </span>
-                          )}
+                          <span style={{ fontSize: '0.68rem', color: unavailableVariantCount > 0 ? '#C62828' : '#2F6B3A', fontWeight: '700' }}>
+                            {availableVariantCount}/{p.variants.length} Available
+                          </span>
                         </div>
                       ) : (
                         <span style={{ color: '#665A52', fontSize: '0.8rem' }}>No Variants</span>
                       )}
                     </td>
                     <td>
-                      {hasVariants ? (
-                        <span className={`admin-badge ${outOfStockVariantCount > 0 || lowStockVariantCount > 0 ? (outOfStockVariantCount === p.variants.length ? 'admin-badge-danger' : 'admin-badge-warning') : 'admin-badge-success'}`}>
-                          {totalVariantStock} total units
-                        </span>
-                      ) : (
-                        <span className={`admin-badge ${productStock === 0 ? 'admin-badge-danger' : productStock <= LOW_STOCK_THRESHOLD ? 'admin-badge-warning' : 'admin-badge-success'}`}>
-                          {productStock} units
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        disabled={togglingId === pid}
+                        onClick={() => handleToggleAvailability(p)}
+                        title="Click to toggle product availability"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.4rem',
+                          padding: '0.3rem 0.7rem',
+                          borderRadius: '999px',
+                          border: isProductAvailable ? '1px solid #86EFAC' : '1px solid #FCA5A5',
+                          backgroundColor: isProductAvailable ? '#E3EEDC' : '#FEE2E2',
+                          color: isProductAvailable ? '#166534' : '#991B1B',
+                          fontSize: '0.72rem',
+                          fontWeight: '800',
+                          cursor: togglingId === pid ? 'wait' : 'pointer',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '7px',
+                            height: '7px',
+                            borderRadius: '50%',
+                            backgroundColor: isProductAvailable ? '#16A34A' : '#DC2626',
+                            display: 'inline-block',
+                          }}
+                        />
+                        {isProductAvailable ? 'Available' : 'Unavailable'}
+                      </button>
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', alignItems: 'flex-start' }}>

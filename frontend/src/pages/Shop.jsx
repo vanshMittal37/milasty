@@ -895,13 +895,25 @@ export default function Shop() {
                           </div>
                         </div>
                         <button
+                          disabled={prod.isAvailable === false || prod.is_available === false || prod.inStock === false}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (prod.isAvailable === false || prod.is_available === false || prod.inStock === false) return;
                             addToCart(prod, null, 1);
                           }}
-                          style={{ backgroundColor: '#2F6B3A', color: '#FFF', border: 'none', padding: isMobile ? '0.35rem 0.65rem' : '0.45rem 0.85rem', borderRadius: '999px', fontWeight: '800', fontSize: isMobile ? '0.7rem' : '0.78rem', cursor: 'pointer', flexShrink: 0 }}
+                          style={{
+                            backgroundColor: (prod.isAvailable === false || prod.is_available === false || prod.inStock === false) ? '#EAE0D2' : '#2F6B3A',
+                            color: (prod.isAvailable === false || prod.is_available === false || prod.inStock === false) ? '#7C6958' : '#FFF',
+                            border: 'none',
+                            padding: isMobile ? '0.35rem 0.65rem' : '0.45rem 0.85rem',
+                            borderRadius: '999px',
+                            fontWeight: '800',
+                            fontSize: isMobile ? '0.7rem' : '0.78rem',
+                            cursor: (prod.isAvailable === false || prod.is_available === false || prod.inStock === false) ? 'not-allowed' : 'pointer',
+                            flexShrink: 0,
+                          }}
                         >
-                          + Add
+                          {(prod.isAvailable === false || prod.is_available === false || prod.inStock === false) ? 'Unavailable' : '+ Add'}
                         </button>
                       </div>
                     ))}
@@ -1526,8 +1538,10 @@ export default function Shop() {
                       </span>
 
                       <button
+                        disabled={item.isAvailable === false || item.is_available === false || item.inStock === false}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (item.isAvailable === false || item.is_available === false || item.inStock === false) return;
                           addToCart({
                             _id: pId,
                             id: pId,
@@ -1537,27 +1551,28 @@ export default function Shop() {
                             category: 'cookies',
                             quantity: 1,
                             is_preorder: true,
+                            isAvailable: true,
                             expected_ship_date: formattedDate
                           });
                         }}
                         className="btn-primary prebook-btn"
                         style={{
-                          backgroundColor: '#2F6B3A',
-                          color: '#FFFFFF',
+                          backgroundColor: (item.isAvailable === false || item.is_available === false || item.inStock === false) ? '#EAE0D2' : '#2F6B3A',
+                          color: (item.isAvailable === false || item.is_available === false || item.inStock === false) ? '#7C6958' : '#FFFFFF',
                           border: 'none',
                           borderRadius: '999px',
                           fontWeight: '800',
-                          cursor: 'pointer',
+                          cursor: (item.isAvailable === false || item.is_available === false || item.inStock === false) ? 'not-allowed' : 'pointer',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          boxShadow: '0 4px 12px rgba(47, 107, 58, 0.25)',
+                          boxShadow: (item.isAvailable === false || item.is_available === false || item.inStock === false) ? 'none' : '0 4px 12px rgba(47, 107, 58, 0.25)',
                           transition: 'all 0.25s ease',
                           flexShrink: 0
                         }}
                       >
-                        <ShoppingBag size={isMobile ? 14 : 17} color="#FFFFFF" />
-                        <span>Pre-book</span>
+                        <ShoppingBag size={isMobile ? 14 : 17} color={(item.isAvailable === false || item.is_available === false || item.inStock === false) ? '#7C6958' : '#FFFFFF'} />
+                        <span>{(item.isAvailable === false || item.is_available === false || item.inStock === false) ? 'Currently Unavailable' : 'Pre-book'}</span>
                       </button>
                     </div>
 

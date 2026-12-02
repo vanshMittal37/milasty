@@ -759,7 +759,7 @@ export default function AccountDashboard() {
                 const price = variant?.price || item.price;
                 const original = variant?.originalPrice || item.originalPrice;
                 return (
-                  <div key={pId} style={{ ...cardStyle, overflow: 'hidden', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+                  <div key={pId} style={{ ...cardStyle, overflow: 'hidden', position: 'relative', display: 'flex', flexDirection: 'column', opacity: (item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))) ? 0.72 : 1 }}>
                     {/* Remove */}
                     <button
                       type="button"
@@ -801,14 +801,15 @@ export default function AccountDashboard() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => addToCart(item, variant)}
+                          disabled={item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))}
+                          onClick={() => !(item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))) && addToCart(item, variant)}
                           style={{
                             padding: '0.5rem 0.9rem', fontSize: '0.78rem', fontWeight: '700', borderRadius: '8px',
-                            backgroundColor: T.brand, color: '#FFFFFF', border: 'none', cursor: 'pointer',
+                            backgroundColor: (item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))) ? '#E5D9CE' : T.brand, color: (item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))) ? '#7C6958' : '#FFFFFF', border: 'none', cursor: (item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))) ? 'not-allowed' : 'pointer',
                             display: 'flex', alignItems: 'center', gap: '0.3rem',
                           }}
                         >
-                          <ShoppingBag size={13} /><span>Add to Cart</span>
+                          <ShoppingBag size={13} /><span>{(item.isAvailable === false || item.is_available === false || item.inStock === false || (variant && (variant.effectiveAvailable === false || variant.isAvailable === false || variant.is_available === false))) ? 'Currently Unavailable' : 'Add to Cart'}</span>
                         </button>
                       </div>
                     </div>

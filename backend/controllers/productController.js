@@ -2,6 +2,12 @@ import { supabase } from '../config/supabase.js';
 import { initialProducts } from '../data/seedData.js';
 import { LOW_STOCK_THRESHOLD } from '../config/constants.js';
 import { getApprovedProductReviewStats } from './reviewController.js';
+import {
+  INTERNAL_NUTRITION_KEYS,
+  resolveProductAvailability,
+  resolveVariantOwnAvailability,
+  normalizeAndOrderNutritionFacts,
+} from '../utils/productAvailability.js';
 
 export const fetchProductImagesMap = async (productIds = []) => {
   const imagesMap = new Map();
@@ -160,17 +166,7 @@ export const extractProductSeo = (p) => {
  * Older saves also copied it into nutrition_facts, and the storefront prints every nutrition_facts entry
  * on the product page — so it is removed from nutrition_facts whenever we read or write it.
  */
-const withoutShippingWeight = (facts) => {
-  if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return facts || {};
-  const clean = {};
-  for (const [key, val] of Object.entries(facts)) {
-    if (key === '_seo' || key === 'seo_metadata') continue;
-    const label = val && typeof val === 'object' ? val.label : '';
-    if (/^shipping[\s_-]*weight$/i.test(key) || /^shipping[\s_-]*weight$/i.test(String(label || '').trim())) continue;
-    clean[key] = val;
-  }
-  return clean;
-};
+const withoutShippingWeight = (facts) => normalizeAndOrderNutritionFacts(facts);
 
 const parseBool = (v) => (v === undefined || v === null || v === '' ? undefined : v === true || String(v).toLowerCase() === 'true');
 
@@ -222,6 +218,177 @@ export const sortVariantsHelper = (variants = [], variantOrder = []) => {
     const bOrd = b.sort_order ?? b.display_order ?? 999;
     return aOrd - bOrd;
   });
+};
+
+/**
+ * Extract an ordered list of nutrition keys from payload/nutrition_facts, filtering out internal metadata.
+ */
+const extractNutritionOrder = (facts = {}, explicitOrder = null) => {
+  if (Array.isArray(explicitOrder) && explicitOrder.length > 0) {
+    return explicitOrder.filter((k) => k && !INTERNAL_NUTRITION_KEYS.has(k));
+  }
+  if (facts && typeof facts === 'object' && Array.isArray(facts.nutrition_order) && facts.nutrition_order.length > 0) {
+    return facts.nutrition_order.filter((k) => k && !INTERNAL_NUTRITION_KEYS.has(k));
+  }
+  if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return [];
+  return Object.keys(facts).filter((k) => {
+    if (INTERNAL_NUTRITION_KEYS.has(k)) return false;
+    const label = facts[k] && typeof facts[k] === 'object' ? facts[k].label : '';
+    if (/^shipping[\s_-]*weight$/i.test(k) || /^shipping[\s_-]*weight$/i.test(String(label || '').trim())) return false;
+    return true;
+  });
+};
+
+/**
+ * Shared DB product -> API response formatter used by list and single-product endpoints.
+ */
+const formatProductRecord = (p, { statsMap, imagesMap }) => {
+  const productAvailable = resolveProductAvailability(p);
+  const variantOrderList = p.nutrition_facts?.variant_order || [];
+  const mappedVariants = (p.product_variants || []).map((v) => {
+    const ownAvailable = resolveVariantOwnAvailability(v, p);
+    const effectiveAvailable = productAvailable && ownAvailable;
+    return {
+      id: v.id,
+      name: v.name,
+      weight: v.weight,
+      price: Number(v.price),
+      originalPrice: Number(v.original_price || v.price),
+      discountType: v.discount_type || 'none',
+      discountValue: Number(v.discount_value || 0),
+      shippingWeight: v.shipping_weight !== undefined && v.shipping_weight !== null ? Number(v.shipping_weight) : null,
+      sku: v.sku || '',
+      isAvailable: ownAvailable,
+      is_available: ownAvailable,
+      effectiveAvailable,
+      inStock: effectiveAvailable,
+      sort_order: v.sort_order ?? v.display_order ?? 0,
+      display_order: v.display_order ?? v.sort_order ?? 0,
+    };
+  });
+
+  const variants = sortVariantsHelper(mappedVariants, variantOrderList);
+
+  const pKey = String(p.id || p._id || p.slug || '').toLowerCase();
+  const pTitleKey = String(p.title || '').toLowerCase();
+  const stats = statsMap.get(pKey) || statsMap.get(pTitleKey) || { count: 0, sum: 0 };
+  const realReviewCount = stats.count;
+  const realRating = realReviewCount > 0 ? Number((stats.sum / stats.count).toFixed(1)) : 0;
+
+  const rawImgs = imagesMap.get(String(p.id)) || [];
+  let images = [];
+  if (rawImgs.length > 0) {
+    images = rawImgs.map((img, idx) => ({
+      id: img.id || `img-${idx}`,
+      image_url: img.image_url,
+      public_id: img.public_id || '',
+      sort_order: img.sort_order !== undefined ? img.sort_order : idx,
+      is_primary: img.is_primary === true,
+      alt_text: img.alt_text || '',
+    }));
+  } else {
+    if (p.image_url) images.push({ id: 'legacy-1', image_url: p.image_url, public_id: '', sort_order: 0, is_primary: true });
+    if (p.secondary_image_url && p.secondary_image_url !== p.image_url) {
+      images.push({ id: 'legacy-2', image_url: p.secondary_image_url, public_id: '', sort_order: 1, is_primary: false });
+    }
+  }
+  const primaryObj = images.find((img) => img.is_primary) || images[0];
+  const primaryUrl = primaryObj ? primaryObj.image_url : (p.image_url || '');
+  const secondaryUrl = (images.length > 1 ? images[1].image_url : primaryUrl) || p.secondary_image_url || '';
+
+  const rawFacts = p.nutrition_facts || {};
+  const nutritionOrder = extractNutritionOrder(rawFacts);
+  const normalizedNutrition = normalizeAndOrderNutritionFacts(rawFacts, nutritionOrder);
+
+  if (rawFacts.energyKcal && !normalizedNutrition.energy) {
+    normalizedNutrition.energy = { label: 'Calories / Energy', value: Number(rawFacts.energyKcal), unit: 'kcal/100g' };
+  }
+  if (rawFacts.proteinG && !normalizedNutrition.protein) {
+    normalizedNutrition.protein = { label: 'Protein', value: Number(rawFacts.proteinG), unit: 'g' };
+  }
+  if (rawFacts.totalFatG && !normalizedNutrition.total_fat) {
+    normalizedNutrition.total_fat = { label: 'Total Fat', value: Number(rawFacts.totalFatG), unit: 'g' };
+  }
+  if (rawFacts.carbohydrateG && !normalizedNutrition.carbohydrates) {
+    normalizedNutrition.carbohydrates = { label: 'Carbohydrates', value: Number(rawFacts.carbohydrateG), unit: 'g' };
+  }
+  if (rawFacts.dietaryFiberG && !normalizedNutrition.dietary_fiber) {
+    normalizedNutrition.dietary_fiber = { label: 'Dietary Fiber', value: Number(rawFacts.dietaryFiberG), unit: 'g' };
+  }
+  if (rawFacts.totalSugarsG && !normalizedNutrition.total_sugars) {
+    normalizedNutrition.total_sugars = { label: 'Total Sugars', value: Number(rawFacts.totalSugarsG), unit: 'g' };
+  }
+  if (rawFacts.addedSugarsG && !normalizedNutrition.added_sugars) {
+    normalizedNutrition.added_sugars = { label: 'Added Sugars', value: Number(rawFacts.addedSugarsG), unit: 'g' };
+  }
+  if (rawFacts.sodiumMg && !normalizedNutrition.sodium) {
+    normalizedNutrition.sodium = { label: 'Sodium', value: Number(rawFacts.sodiumMg), unit: 'mg' };
+  }
+
+  const parsedIngredients = Array.isArray(p.ingredients)
+    ? p.ingredients
+    : (typeof p.ingredients === 'string' ? p.ingredients.split(',').map((s) => s.trim()).filter(Boolean) : []);
+
+  const parsedBadges = Array.isArray(p.badges)
+    ? p.badges
+    : (typeof p.badges === 'string' ? p.badges.split(',').map((s) => s.trim()).filter(Boolean) : []);
+
+  const availableVariants = variants.filter((v) => v.effectiveAvailable && v.price > 0);
+  const candidateVariants = availableVariants.length > 0 ? availableVariants : variants.filter((v) => v.price > 0);
+  const lowestVariant = candidateVariants.length > 0
+    ? candidateVariants.reduce((min, curr) => (curr.price < min.price ? curr : min), candidateVariants[0])
+    : (variants[0] || null);
+
+  const startingPrice = lowestVariant ? Number(lowestVariant.price) : Number(p.price || 0);
+  const startingOriginalPrice = lowestVariant ? Number(lowestVariant.originalPrice || lowestVariant.price) : Number(p.original_price || p.price || 0);
+
+  return {
+    _id: p.id,
+    id: p.id,
+    title: p.title,
+    slug: p.slug,
+    subtitle: p.subtitle,
+    description: p.description,
+    category: p.category,
+    category_id: p.category_id || '',
+    price: startingPrice,
+    originalPrice: startingOriginalPrice,
+    startingPrice: startingPrice,
+    basePrice: Number(p.base_price || p.nutrition_facts?.base_price || startingOriginalPrice || startingPrice || 0),
+    discountType: p.discount_type || p.nutrition_facts?.discount_type || 'none',
+    discountValue: p.discount_value !== undefined ? p.discount_value : (p.nutrition_facts?.discount_value || 0),
+    shippingWeight: p.shipping_weight !== undefined && p.shipping_weight !== null ? Number(p.shipping_weight) : (p.nutrition_facts?.shipping_weight || p.nutrition_facts?.shippingWeight || null),
+    isAvailable: productAvailable,
+    is_available: productAvailable,
+    inStock: productAvailable,
+    sku: p.sku || 'MLS-PRD',
+    status: p.is_active !== false ? 'active' : 'inactive',
+    image: primaryUrl,
+    image_url: primaryUrl,
+    secondaryImage: secondaryUrl,
+    secondary_image_url: secondaryUrl,
+    images,
+    badges: parsedBadges.filter((b) => !isBestsellerBadge(b)),
+    ingredients: parsedIngredients,
+    allergens: p.allergens || '',
+    benefits: p.benefits || [],
+    targetAudience: p.target_audience || '',
+    nutritionFacts: normalizedNutrition,
+    nutritionOrder,
+    pieces: p.nutrition_facts?.pieces || p.pieces || '',
+    netWeight: p.net_weight || p.nutrition_facts?.net_weight || p.nutrition_facts?.netWeight || '',
+    labReportUrl: p.lab_report_url || '',
+    labReports: normalizeLabReports(p),
+    isFeatured: p.is_featured !== false,
+    isBestseller: p.is_bestseller === true,
+    displayOrder: parseDisplayOrder(p.display_order).value,
+    createdAt: p.created_at || null,
+    launchDate: p.launch_date || null,
+    rating: realRating,
+    reviewCount: realReviewCount,
+    variants,
+    ...extractProductSeo(p),
+  };
 };
 
 export const getProducts = async (req, res) => {
@@ -307,167 +474,7 @@ export const getProducts = async (req, res) => {
       const imagesMap = await fetchProductImagesMap(dbProductIds);
 
       // Map DB schema to frontend expected format
-      const formatted = dbProducts.map((p) => {
-        const variantStocksMap = p.nutrition_facts?.variant_stocks || {};
-        const variantOrderList = p.nutrition_facts?.variant_order || [];
-        const mappedVariants = (p.product_variants || []).map((v) => {
-          const stockFromMap = variantStocksMap[v.id] !== undefined
-            ? Number(variantStocksMap[v.id])
-            : (variantStocksMap[v.weight] !== undefined
-              ? Number(variantStocksMap[v.weight])
-              : (variantStocksMap[v.name] !== undefined
-                ? Number(variantStocksMap[v.name])
-                : undefined));
-
-          const varStock = (v.stock !== undefined && v.stock !== null)
-            ? Number(v.stock)
-            : (stockFromMap !== undefined ? stockFromMap : (v.in_stock !== false ? 50 : 0));
-
-          return {
-            id: v.id,
-            name: v.name,
-            weight: v.weight,
-            price: Number(v.price),
-            originalPrice: Number(v.original_price || v.price),
-            discountType: v.discount_type || 'none',
-            discountValue: Number(v.discount_value || 0),
-            shippingWeight: v.shipping_weight !== undefined && v.shipping_weight !== null ? Number(v.shipping_weight) : null,
-            sku: v.sku || '',
-            stock: varStock,
-            inStock: varStock > 0,
-            sort_order: v.sort_order ?? v.display_order ?? 0,
-            display_order: v.display_order ?? v.sort_order ?? 0,
-          };
-        });
-
-        const variants = sortVariantsHelper(mappedVariants, variantOrderList);
-
-        const calculatedStock = variants.length > 0
-          ? variants.reduce((sum, v) => sum + (v.stock || 0), 0)
-          : (p.stock !== undefined && p.stock !== null ? Number(p.stock) : 100);
-
-        const pKey = String(p.id || p._id || p.slug || '').toLowerCase();
-        const pTitleKey = String(p.title || '').toLowerCase();
-        const stats = statsMap.get(pKey) || statsMap.get(pTitleKey) || { count: 0, sum: 0 };
-
-        const realReviewCount = stats.count;
-        const realRating = realReviewCount > 0 ? Number((stats.sum / stats.count).toFixed(1)) : 0;
-
-        // Image gallery resolution
-        const rawImgs = imagesMap.get(String(p.id)) || [];
-        let images = [];
-        if (rawImgs.length > 0) {
-          images = rawImgs.map((img, idx) => ({
-            id: img.id || `img-${idx}`,
-            image_url: img.image_url,
-            public_id: img.public_id || '',
-            sort_order: img.sort_order !== undefined ? img.sort_order : idx,
-            is_primary: img.is_primary === true,
-            alt_text: img.alt_text || '',
-          }));
-        } else {
-          if (p.image_url) images.push({ id: 'legacy-1', image_url: p.image_url, public_id: '', sort_order: 0, is_primary: true });
-          if (p.secondary_image_url && p.secondary_image_url !== p.image_url) {
-            images.push({ id: 'legacy-2', image_url: p.secondary_image_url, public_id: '', sort_order: 1, is_primary: false });
-          }
-        }
-        const primaryObj = images.find(img => img.is_primary) || images[0];
-        const primaryUrl = primaryObj ? primaryObj.image_url : (p.image_url || '');
-        const secondaryUrl = (images.length > 1 ? images[1].image_url : primaryUrl) || p.secondary_image_url || '';
-
-        // Normalize nutrition_facts object
-        const rawFacts = p.nutrition_facts || {};
-        const normalizedNutrition = withoutShippingWeight(rawFacts);
-
-        if (rawFacts.energyKcal && !normalizedNutrition.energy) {
-          normalizedNutrition.energy = { label: 'Calories / Energy', value: Number(rawFacts.energyKcal), unit: 'kcal/100g' };
-        }
-        if (rawFacts.proteinG && !normalizedNutrition.protein) {
-          normalizedNutrition.protein = { label: 'Protein', value: Number(rawFacts.proteinG), unit: 'g' };
-        }
-        if (rawFacts.totalFatG && !normalizedNutrition.total_fat) {
-          normalizedNutrition.total_fat = { label: 'Total Fat', value: Number(rawFacts.totalFatG), unit: 'g' };
-        }
-        if (rawFacts.carbohydrateG && !normalizedNutrition.carbohydrates) {
-          normalizedNutrition.carbohydrates = { label: 'Carbohydrates', value: Number(rawFacts.carbohydrateG), unit: 'g' };
-        }
-        if (rawFacts.dietaryFiberG && !normalizedNutrition.dietary_fiber) {
-          normalizedNutrition.dietary_fiber = { label: 'Dietary Fiber', value: Number(rawFacts.dietaryFiberG), unit: 'g' };
-        }
-        if (rawFacts.totalSugarsG && !normalizedNutrition.total_sugars) {
-          normalizedNutrition.total_sugars = { label: 'Total Sugars', value: Number(rawFacts.totalSugarsG), unit: 'g' };
-        }
-        if (rawFacts.addedSugarsG && !normalizedNutrition.added_sugars) {
-          normalizedNutrition.added_sugars = { label: 'Added Sugars', value: Number(rawFacts.addedSugarsG), unit: 'g' };
-        }
-        if (rawFacts.sodiumMg && !normalizedNutrition.sodium) {
-          normalizedNutrition.sodium = { label: 'Sodium', value: Number(rawFacts.sodiumMg), unit: 'mg' };
-        }
-
-        const parsedIngredients = Array.isArray(p.ingredients)
-          ? p.ingredients
-          : (typeof p.ingredients === 'string' ? p.ingredients.split(',').map((s) => s.trim()).filter(Boolean) : []);
-
-        const parsedBadges = Array.isArray(p.badges)
-          ? p.badges
-          : (typeof p.badges === 'string' ? p.badges.split(',').map((s) => s.trim()).filter(Boolean) : []);
-
-        const inStockVariants = variants.filter(v => v.stock > 0 && v.price > 0);
-        const candidateVariants = inStockVariants.length > 0 ? inStockVariants : variants.filter(v => v.price > 0);
-        const lowestVariant = candidateVariants.length > 0
-          ? candidateVariants.reduce((min, curr) => (curr.price < min.price ? curr : min), candidateVariants[0])
-          : (variants[0] || null);
-
-        const startingPrice = lowestVariant ? Number(lowestVariant.price) : Number(p.price || 0);
-        const startingOriginalPrice = lowestVariant ? Number(lowestVariant.originalPrice || lowestVariant.price) : Number(p.original_price || p.price || 0);
-
-        return {
-          _id: p.id,
-          id: p.id,
-          title: p.title,
-          slug: p.slug,
-          subtitle: p.subtitle,
-          description: p.description,
-          category: p.category,
-          category_id: p.category_id || '',
-          price: startingPrice,
-          originalPrice: startingOriginalPrice,
-          startingPrice: startingPrice,
-          basePrice: Number(p.base_price || p.nutrition_facts?.base_price || startingOriginalPrice || startingPrice || 0),
-          discountType: p.discount_type || p.nutrition_facts?.discount_type || 'none',
-          discountValue: p.discount_value !== undefined ? p.discount_value : (p.nutrition_facts?.discount_value || 0),
-          shippingWeight: p.shipping_weight !== undefined && p.shipping_weight !== null ? Number(p.shipping_weight) : null,
-          stock: calculatedStock,
-          sku: p.sku || 'MLS-PRD',
-          status: p.is_active !== false ? 'active' : 'inactive',
-          image: primaryUrl,
-          image_url: primaryUrl,
-          secondaryImage: secondaryUrl,
-          secondary_image_url: secondaryUrl,
-          images: images,
-          badges: parsedBadges.filter((b) => !isBestsellerBadge(b)),
-          ingredients: parsedIngredients,
-          allergens: p.allergens || '',
-          benefits: p.benefits || [],
-          targetAudience: p.target_audience || '',
-          nutritionFacts: normalizedNutrition,
-          pieces: p.nutrition_facts?.pieces || p.pieces || '',
-          netWeight: p.net_weight || p.nutrition_facts?.net_weight || p.nutrition_facts?.netWeight || '',
-          shippingWeight: p.shipping_weight || p.nutrition_facts?.shipping_weight || p.nutrition_facts?.shippingWeight || '',
-          labReportUrl: p.lab_report_url || '',
-          labReports: normalizeLabReports(p),
-          isFeatured: p.is_featured !== false,
-          // The admin "Bestseller Product" dropdown is the only source of truth — badges are display-only
-          isBestseller: p.is_bestseller === true,
-          displayOrder: parseDisplayOrder(p.display_order).value,
-          createdAt: p.created_at || null,
-          launchDate: p.launch_date || null,
-          rating: realRating,
-          reviewCount: realReviewCount,
-          variants,
-          ...extractProductSeo(p),
-        };
-      });
+      const formatted = dbProducts.map((p) => formatProductRecord(p, { statsMap, imagesMap }));
 
       // Pre-booking products are "upcoming" until their launch date and stay out of the normal
       // catalogue (Home, Shop, Catalogue…). Admin pages pass includeUpcoming=true to see everything.
@@ -587,164 +594,8 @@ export const getProductBySlugOrId = async (req, res) => {
     }
 
     if (!error && p) {
-      const variantStocksMap = p.nutrition_facts?.variant_stocks || {};
-      const variantOrderList = p.nutrition_facts?.variant_order || [];
-      const mappedVariants = (p.product_variants || []).map((v) => {
-        const stockFromMap = variantStocksMap[v.id] !== undefined
-          ? Number(variantStocksMap[v.id])
-          : (variantStocksMap[v.weight] !== undefined
-            ? Number(variantStocksMap[v.weight])
-            : (variantStocksMap[v.name] !== undefined
-              ? Number(variantStocksMap[v.name])
-              : undefined));
-
-        const varStock = (v.stock !== undefined && v.stock !== null)
-          ? Number(v.stock)
-          : (stockFromMap !== undefined ? stockFromMap : (v.in_stock !== false ? 50 : 0));
-
-        return {
-          id: v.id,
-          name: v.name,
-          weight: v.weight,
-          price: Number(v.price),
-          originalPrice: Number(v.original_price || v.price),
-          discountType: v.discount_type || 'none',
-          discountValue: Number(v.discount_value || 0),
-          shippingWeight: v.shipping_weight !== undefined && v.shipping_weight !== null ? Number(v.shipping_weight) : null,
-          sku: v.sku || '',
-          stock: varStock,
-          inStock: varStock > 0,
-          sort_order: v.sort_order ?? v.display_order ?? 0,
-          display_order: v.display_order ?? v.sort_order ?? 0,
-        };
-      });
-
-      const variants = sortVariantsHelper(mappedVariants, variantOrderList);
-
-      const calculatedStock = variants.length > 0
-        ? variants.reduce((sum, v) => sum + (v.stock || 0), 0)
-        : (p.stock !== undefined && p.stock !== null ? Number(p.stock) : 100);
-
-      const pKey = String(p.id || p._id || p.slug || '').toLowerCase();
-      const pTitleKey = String(p.title || '').toLowerCase();
-      const stats = statsMap.get(pKey) || statsMap.get(pTitleKey) || { count: 0, sum: 0 };
-
-      const realReviewCount = stats.count;
-      const realRating = realReviewCount > 0 ? Number((stats.sum / stats.count).toFixed(1)) : 0;
-
-      // Normalize nutrition_facts object to handle both new structured format { key: { label, value, unit } } and legacy keys
-      const rawFacts = p.nutrition_facts || {};
-      const normalizedNutrition = withoutShippingWeight(rawFacts);
-
-      if (rawFacts.energyKcal && !normalizedNutrition.energy) {
-        normalizedNutrition.energy = { label: 'Calories / Energy', value: Number(rawFacts.energyKcal), unit: 'kcal/100g' };
-      }
-      if (rawFacts.proteinG && !normalizedNutrition.protein) {
-        normalizedNutrition.protein = { label: 'Protein', value: Number(rawFacts.proteinG), unit: 'g' };
-      }
-      if (rawFacts.totalFatG && !normalizedNutrition.total_fat) {
-        normalizedNutrition.total_fat = { label: 'Total Fat', value: Number(rawFacts.totalFatG), unit: 'g' };
-      }
-      if (rawFacts.carbohydrateG && !normalizedNutrition.carbohydrates) {
-        normalizedNutrition.carbohydrates = { label: 'Carbohydrates', value: Number(rawFacts.carbohydrateG), unit: 'g' };
-      }
-      if (rawFacts.dietaryFiberG && !normalizedNutrition.dietary_fiber) {
-        normalizedNutrition.dietary_fiber = { label: 'Dietary Fiber', value: Number(rawFacts.dietaryFiberG), unit: 'g' };
-      }
-      if (rawFacts.totalSugarsG && !normalizedNutrition.total_sugars) {
-        normalizedNutrition.total_sugars = { label: 'Total Sugars', value: Number(rawFacts.totalSugarsG), unit: 'g' };
-      }
-      if (rawFacts.addedSugarsG && !normalizedNutrition.added_sugars) {
-        normalizedNutrition.added_sugars = { label: 'Added Sugars', value: Number(rawFacts.addedSugarsG), unit: 'g' };
-      }
-      if (rawFacts.sodiumMg && !normalizedNutrition.sodium) {
-        normalizedNutrition.sodium = { label: 'Sodium', value: Number(rawFacts.sodiumMg), unit: 'mg' };
-      }
-
-      const parsedIngredients = Array.isArray(p.ingredients)
-        ? p.ingredients
-        : (typeof p.ingredients === 'string' ? p.ingredients.split(',').map((s) => s.trim()).filter(Boolean) : []);
-
-      const parsedBadges = Array.isArray(p.badges)
-        ? p.badges
-        : (typeof p.badges === 'string' ? p.badges.split(',').map((s) => s.trim()).filter(Boolean) : []);
-
       const imagesMap = await fetchProductImagesMap([p.id]);
-      const rawImgs = imagesMap.get(String(p.id)) || [];
-      let images = [];
-      if (rawImgs.length > 0) {
-        images = rawImgs.map((img, idx) => ({
-          id: img.id || `img-${idx}`,
-          image_url: img.image_url,
-          public_id: img.public_id || '',
-          sort_order: img.sort_order !== undefined ? img.sort_order : idx,
-          is_primary: img.is_primary === true,
-          alt_text: img.alt_text || '',
-        }));
-      } else {
-        if (p.image_url) images.push({ id: 'legacy-1', image_url: p.image_url, public_id: '', sort_order: 0, is_primary: true });
-        if (p.secondary_image_url && p.secondary_image_url !== p.image_url) {
-          images.push({ id: 'legacy-2', image_url: p.secondary_image_url, public_id: '', sort_order: 1, is_primary: false });
-        }
-      }
-      const primaryObj = images.find(img => img.is_primary) || images[0];
-      const primaryUrl = primaryObj ? primaryObj.image_url : (p.image_url || '');
-      const secondaryUrl = (images.length > 1 ? images[1].image_url : primaryUrl) || p.secondary_image_url || '';
-
-      const inStockVariants = variants.filter(v => v.stock > 0 && v.price > 0);
-      const candidateVariants = inStockVariants.length > 0 ? inStockVariants : variants.filter(v => v.price > 0);
-      const lowestVariant = candidateVariants.length > 0
-        ? candidateVariants.reduce((min, curr) => (curr.price < min.price ? curr : min), candidateVariants[0])
-        : (variants[0] || null);
-
-      const startingPrice = lowestVariant ? Number(lowestVariant.price) : Number(p.price || 0);
-      const startingOriginalPrice = lowestVariant ? Number(lowestVariant.originalPrice || lowestVariant.price) : Number(p.original_price || p.price || 0);
-
-      const formatted = {
-        _id: p.id,
-        id: p.id,
-        title: p.title,
-        slug: p.slug,
-        subtitle: p.subtitle,
-        description: p.description,
-        category: p.category,
-        category_id: p.category_id || '',
-        price: startingPrice,
-        originalPrice: startingOriginalPrice,
-        startingPrice: startingPrice,
-        basePrice: Number(p.base_price || p.nutrition_facts?.base_price || startingOriginalPrice || startingPrice || 0),
-        discountType: p.discount_type || p.nutrition_facts?.discount_type || 'none',
-        discountValue: p.discount_value !== undefined ? p.discount_value : (p.nutrition_facts?.discount_value || 0),
-        shippingWeight: p.shipping_weight !== undefined && p.shipping_weight !== null ? Number(p.shipping_weight) : null,
-        stock: calculatedStock,
-        sku: p.sku || 'MLS-PRD',
-        status: p.is_active !== false ? 'active' : 'inactive',
-        image: primaryUrl,
-        image_url: primaryUrl,
-        secondaryImage: secondaryUrl,
-        secondary_image_url: secondaryUrl,
-        images: images,
-        badges: parsedBadges.filter((b) => !isBestsellerBadge(b)),
-        ingredients: parsedIngredients,
-        allergens: p.allergens || '',
-        benefits: p.benefits || [],
-        targetAudience: p.target_audience || '',
-        nutritionFacts: normalizedNutrition,
-        pieces: p.nutrition_facts?.pieces || p.pieces || '',
-        netWeight: p.net_weight || p.nutrition_facts?.net_weight || p.nutrition_facts?.netWeight || '',
-        shippingWeight: p.shipping_weight || p.nutrition_facts?.shipping_weight || p.nutrition_facts?.shippingWeight || '',
-        labReportUrl: p.lab_report_url || '',
-        labReports: normalizeLabReports(p),
-        isFeatured: p.is_featured !== false,
-        isBestseller: p.is_bestseller === true,
-        displayOrder: parseDisplayOrder(p.display_order).value,
-        createdAt: p.created_at || null,
-        rating: realRating,
-        reviewCount: realReviewCount,
-        variants,
-        ...extractProductSeo(p),
-      };
-      return res.json(formatted);
+      return res.json(formatProductRecord(p, { statsMap, imagesMap }));
     }
 
     const fallback = initialProducts.find((p) => p.slug === identifier || p._id === identifier);
@@ -980,24 +831,30 @@ export const createProduct = async (req, res) => {
       ? benefits
       : (typeof benefits === 'string' ? benefits.split(',').map((s) => s.trim()).filter(Boolean) : []);
 
-    const variantStocksMap = {};
+    const productAvailable = parseBool(req.body.isAvailable ?? req.body.is_available) ?? true;
+    const variantAvailMap = {};
     if (variants && Array.isArray(variants)) {
       variants.forEach((v) => {
-        const vStock = Number(v.stock !== undefined && v.stock !== null && v.stock !== '' ? v.stock : 50);
-        if (v.weight) variantStocksMap[v.weight] = vStock;
-        if (v.name) variantStocksMap[v.name] = vStock;
-        if (v.id) variantStocksMap[v.id] = vStock;
+        const vAvail = parseBool(v.isAvailable ?? v.is_available ?? v.inStock ?? v.in_stock) ?? true;
+        if (v.weight) variantAvailMap[v.weight] = vAvail;
+        if (v.name) variantAvailMap[v.name] = vAvail;
+        if (v.id) variantAvailMap[v.id] = vAvail;
       });
     }
 
     const finalNetWeight = req.body.netWeight || req.body.net_weight || req.body.nutritionFacts?.net_weight || '';
     const finalShippingWeight = req.body.shippingWeight || req.body.shipping_weight || req.body.nutritionFacts?.shipping_weight || '';
+    const nutritionOrder = extractNutritionOrder(nutritionFacts, req.body.nutritionOrder ?? req.body.nutrition_order);
 
     const mergedNutritionFacts = {
       ...withoutShippingWeight(typeof nutritionFacts === 'object' && nutritionFacts !== null ? nutritionFacts : {}),
       pieces: pieces || (typeof nutritionFacts === 'object' ? nutritionFacts?.pieces : '') || '',
       net_weight: finalNetWeight,
-      variant_stocks: variantStocksMap,
+      nutrition_order: nutritionOrder,
+      availability: {
+        product: productAvailable,
+        variants: variantAvailMap,
+      },
     };
 
     // Resolve category_id and category slug from categories table
@@ -1078,6 +935,7 @@ export const createProduct = async (req, res) => {
       is_bestseller: isBestsellerRequested,
       display_order: displayOrderParsed.value,
       is_active: status === 'active',
+      is_available: productAvailable,
     };
 
     const { data: product, error } = await safeInsertProduct(insertPayload);
@@ -1090,7 +948,7 @@ export const createProduct = async (req, res) => {
     let insertedVariants = [];
     if (variants && Array.isArray(variants) && variants.length > 0) {
       const variantRows = variants.map((v, idx) => {
-        const vStock = Number(v.stock !== undefined && v.stock !== null && v.stock !== '' ? v.stock : 50);
+        const vAvail = parseBool(v.isAvailable ?? v.is_available ?? v.inStock ?? v.in_stock) ?? true;
         const vOrigPrice = Number(v.originalPrice !== undefined && v.originalPrice !== '' ? v.originalPrice : (v.price !== undefined && v.price !== '' ? v.price : price || 0));
         const vDiscType = v.discountType || v.discount_type || 'none';
         const vDiscVal = Number(v.discountValue !== undefined && v.discountValue !== '' ? v.discountValue : (v.discount_value || 0)) || 0;
@@ -1114,8 +972,8 @@ export const createProduct = async (req, res) => {
           discount_value: vDiscVal,
           shipping_weight: vShipWeight,
           sku: v.sku || '',
-          stock: vStock,
-          in_stock: v.inStock !== false && vStock > 0,
+          is_available: vAvail,
+          in_stock: vAvail,
           sort_order: idx + 1,
           display_order: idx + 1,
         };
@@ -1131,33 +989,35 @@ export const createProduct = async (req, res) => {
       insertedVariants = [];
     }
 
-    const finalVariantStocksMap = {};
+    const finalVariantAvailMap = {};
     insertedVariants.forEach((v, idx) => {
       const origV = variants && variants[idx];
-      const stk = Number(origV && origV.stock !== undefined && origV.stock !== null && origV.stock !== '' ? origV.stock : (v.stock !== undefined ? v.stock : 50));
-      if (v.id) finalVariantStocksMap[v.id] = stk;
-      if (v.weight) finalVariantStocksMap[v.weight] = stk;
-      if (v.name) finalVariantStocksMap[v.name] = stk;
+      const avail = parseBool(origV?.isAvailable ?? origV?.is_available ?? v.is_available ?? v.in_stock) ?? true;
+      if (v.id) finalVariantAvailMap[v.id] = avail;
+      if (v.weight) finalVariantAvailMap[v.weight] = avail;
+      if (v.name) finalVariantAvailMap[v.name] = avail;
     });
 
     const variantOrderList = insertedVariants.map((v) => v.id || v.name || v.weight);
 
+    const updatedNutritionWithMeta = {
+      ...(typeof product.nutrition_facts === 'object' && product.nutrition_facts !== null ? product.nutrition_facts : mergedNutritionFacts),
+      nutrition_order: nutritionOrder,
+      variant_order: variantOrderList,
+      availability: {
+        product: productAvailable,
+        variants: finalVariantAvailMap,
+      },
+    };
+
     await supabase
       .from('products')
-      .update({
-        nutrition_facts: {
-          ...mergedNutritionFacts,
-          variant_stocks: finalVariantStocksMap,
-          variant_order: variantOrderList,
-        },
-      })
+      .update({ nutrition_facts: updatedNutritionWithMeta })
       .eq('id', product.id);
 
     const rawFormattedVariants = insertedVariants.map((v, idx) => {
-      const origV = variants && variants[idx];
-      const vStock = finalVariantStocksMap[v.id] !== undefined
-        ? finalVariantStocksMap[v.id]
-        : (finalVariantStocksMap[v.weight] !== undefined ? finalVariantStocksMap[v.weight] : (v.in_stock ? 50 : 0));
+      const ownAvail = resolveVariantOwnAvailability(v, { nutrition_facts: updatedNutritionWithMeta });
+      const effectiveAvailable = productAvailable && ownAvail;
       return {
         id: v.id,
         name: v.name,
@@ -1168,8 +1028,10 @@ export const createProduct = async (req, res) => {
         discountValue: Number(v.discount_value || 0),
         shippingWeight: v.shipping_weight !== undefined && v.shipping_weight !== null ? Number(v.shipping_weight) : null,
         sku: v.sku || '',
-        stock: vStock,
-        inStock: vStock > 0,
+        isAvailable: ownAvail,
+        is_available: ownAvail,
+        effectiveAvailable,
+        inStock: effectiveAvailable,
         sort_order: v.sort_order ?? (idx + 1),
         display_order: v.display_order ?? (idx + 1),
       };
@@ -1177,12 +1039,8 @@ export const createProduct = async (req, res) => {
 
     const formattedVariants = sortVariantsHelper(rawFormattedVariants, variantOrderList);
 
-    const totalStock = formattedVariants.length > 0
-      ? formattedVariants.reduce((acc, v) => acc + (v.stock || 0), 0)
-      : (stock !== undefined && stock !== null && stock !== '' ? Number(stock) : 100);
-
-    const inStockCreated = formattedVariants.filter(v => v.stock > 0 && v.price > 0);
-    const candidateCreated = inStockCreated.length > 0 ? inStockCreated : formattedVariants.filter(v => v.price > 0);
+    const availCreated = formattedVariants.filter((v) => v.effectiveAvailable && v.price > 0);
+    const candidateCreated = availCreated.length > 0 ? availCreated : formattedVariants.filter((v) => v.price > 0);
     const lowestCreated = candidateCreated.length > 0
       ? candidateCreated.reduce((min, curr) => (curr.price < min.price ? curr : min), candidateCreated[0])
       : (formattedVariants[0] || null);
@@ -1220,8 +1078,10 @@ export const createProduct = async (req, res) => {
       price: basePrice,
       originalPrice: baseOriginalPrice,
       startingPrice: basePrice,
-      shippingWeight: product.shipping_weight !== undefined && product.shipping_weight !== null ? Number(product.shipping_weight) : null,
-      stock: totalStock,
+      shippingWeight: product.shipping_weight !== undefined && product.shipping_weight !== null ? Number(product.shipping_weight) : finalShippingWeight,
+      isAvailable: productAvailable,
+      is_available: productAvailable,
+      inStock: productAvailable,
       sku: sku || 'MLS-PRD',
       status: product.is_active !== false ? 'active' : 'inactive',
       image: primaryUrl,
@@ -1234,10 +1094,10 @@ export const createProduct = async (req, res) => {
       allergens: product.allergens || '',
       benefits: product.benefits || [],
       targetAudience: product.target_audience || '',
-      nutritionFacts: withoutShippingWeight(product.nutrition_facts),
+      nutritionFacts: normalizeAndOrderNutritionFacts(updatedNutritionWithMeta, nutritionOrder),
+      nutritionOrder,
       pieces: product.nutrition_facts?.pieces || pieces || '',
       netWeight: finalNetWeight,
-      shippingWeight: finalShippingWeight,
       isFeatured: product.is_featured !== false,
       variants: formattedVariants,
       ...extractProductSeo({
@@ -1283,15 +1143,35 @@ export const updateProduct = async (req, res) => {
       ? updates.benefits
       : (typeof updates.benefits === 'string' ? updates.benefits.split(',').map((s) => s.trim()).filter(Boolean) : []);
 
-    const variantStocksMap = {};
+    const productAvailParsed = parseBool(updates.isAvailable ?? updates.is_available);
+    const { data: existingProdMeta } = await supabase
+      .from('products')
+      .select('id, is_available, nutrition_facts')
+      .eq('id', id)
+      .maybeSingle();
+
+    const existingAvailability = existingProdMeta?.nutrition_facts?.availability || {};
+    const productAvailable = productAvailParsed !== undefined
+      ? productAvailParsed
+      : (typeof existingProdMeta?.is_available === 'boolean'
+        ? existingProdMeta.is_available
+        : (typeof existingAvailability.product === 'boolean' ? existingAvailability.product : true));
+
+    const variantAvailMap = { ...(existingAvailability.variants || {}) };
     if (updates.variants && Array.isArray(updates.variants)) {
       updates.variants.forEach((v) => {
-        const vStock = Number(v.stock !== undefined && v.stock !== null && v.stock !== '' ? v.stock : 50);
-        if (v.weight) variantStocksMap[v.weight] = vStock;
-        if (v.name) variantStocksMap[v.name] = vStock;
-        if (v.id) variantStocksMap[v.id] = vStock;
+        const vAvail = parseBool(v.isAvailable ?? v.is_available ?? v.inStock ?? v.in_stock) ?? true;
+        if (v.weight) variantAvailMap[v.weight] = vAvail;
+        if (v.name) variantAvailMap[v.name] = vAvail;
+        if (v.id) variantAvailMap[v.id] = vAvail;
       });
     }
+
+    const nutritionOrder = updates.nutritionOrder || updates.nutrition_order
+      ? extractNutritionOrder(updates.nutritionFacts, updates.nutritionOrder ?? updates.nutrition_order)
+      : (updates.nutritionFacts
+        ? extractNutritionOrder(updates.nutritionFacts)
+        : (existingProdMeta?.nutrition_facts?.nutrition_order || []));
 
     // Resolve category_id and slug for the update
     const categoryInput = updates.category_id || updates.category;
@@ -1394,14 +1274,18 @@ export const updateProduct = async (req, res) => {
       ...labReportColumnsFromBody(updates),
       ingredients: parsedIngredients,
       nutrition_facts: {
-        ...withoutShippingWeight(typeof updates.nutritionFacts === 'object' && updates.nutritionFacts !== null ? updates.nutritionFacts : {}),
-        ...(seoPayload ? { _seo: seoPayload } : (updates.nutritionFacts?._seo ? { _seo: updates.nutritionFacts._seo } : {})),
-        pieces: updates.pieces || (typeof updates.nutritionFacts === 'object' ? updates.nutritionFacts?.pieces : '') || '',
+        ...withoutShippingWeight(typeof updates.nutritionFacts === 'object' && updates.nutritionFacts !== null ? updates.nutritionFacts : (existingProdMeta?.nutrition_facts || {})),
+        ...(seoPayload ? { _seo: seoPayload } : (updates.nutritionFacts?._seo ? { _seo: updates.nutritionFacts._seo } : (existingProdMeta?.nutrition_facts?._seo ? { _seo: existingProdMeta.nutrition_facts._seo } : {}))),
+        pieces: updates.pieces || (typeof updates.nutritionFacts === 'object' ? updates.nutritionFacts?.pieces : existingProdMeta?.nutrition_facts?.pieces) || '',
         net_weight: finalNetWeight,
-        variant_stocks: Object.keys(variantStocksMap).length > 0 ? variantStocksMap : updates.nutritionFacts?.variant_stocks,
+        nutrition_order: nutritionOrder,
+        availability: {
+          product: productAvailable,
+          variants: variantAvailMap,
+        },
         variant_order: Array.isArray(updates.variants)
           ? updates.variants.map((v) => v.id || v.name || v.weight)
-          : (updates.nutritionFacts?.variant_order || []),
+          : (updates.nutritionFacts?.variant_order || existingProdMeta?.nutrition_facts?.variant_order || []),
         base_price: basePriceVal,
         discount_type: discountTypeVal,
         discount_value: discountVal,
@@ -1419,7 +1303,8 @@ export const updateProduct = async (req, res) => {
       is_featured: updates.isFeatured !== false,
       is_bestseller: isBestsellerRequested, // undefined → left unchanged (undefined keys are removed below)
       display_order: hasDisplayOrder ? displayOrderParsed.value : undefined,
-      is_active: updates.status === 'active',
+      is_active: updates.status !== undefined ? updates.status === 'active' : undefined,
+      is_available: productAvailParsed !== undefined ? productAvailParsed : undefined,
       updated_at: new Date(),
     };
 
@@ -1456,7 +1341,7 @@ export const updateProduct = async (req, res) => {
         }
 
         const variantRows = updates.variants.map((v, idx) => {
-          const vStock = Number(v.stock !== undefined && v.stock !== null && v.stock !== '' ? v.stock : 50);
+          const vAvail = parseBool(v.isAvailable ?? v.is_available ?? v.inStock ?? v.in_stock) ?? true;
           const vOrigPrice = Number(v.originalPrice !== undefined && v.originalPrice !== '' ? v.originalPrice : (v.price !== undefined && v.price !== '' ? v.price : 0));
           const vDiscType = v.discountType || v.discount_type || 'none';
           const vDiscVal = Number(v.discountValue !== undefined && v.discountValue !== '' ? v.discountValue : (v.discount_value || 0)) || 0;
@@ -1480,8 +1365,8 @@ export const updateProduct = async (req, res) => {
             discount_value: vDiscVal,
             shipping_weight: vShipWeight,
             sku: v.sku || '',
-            stock: vStock,
-            in_stock: v.inStock !== false && vStock > 0,
+            is_available: vAvail,
+            in_stock: vAvail,
             sort_order: idx + 1,
             display_order: idx + 1,
           };
@@ -1520,37 +1405,37 @@ export const updateProduct = async (req, res) => {
       updatedVariants = existingV || [];
     }
 
-    const finalVariantStocksMap = {};
+    const finalVariantAvailMap = { ...(existingAvailability.variants || {}) };
     updatedVariants.forEach((v, idx) => {
       const origV = updates.variants && updates.variants[idx];
-      const stk = Number(origV && origV.stock !== undefined && origV.stock !== null && origV.stock !== '' ? origV.stock : (v.stock !== undefined ? v.stock : 50));
-      if (v.id) finalVariantStocksMap[v.id] = stk;
-      if (v.weight) finalVariantStocksMap[v.weight] = stk;
-      if (v.name) finalVariantStocksMap[v.name] = stk;
+      const avail = parseBool(origV?.isAvailable ?? origV?.is_available ?? v.is_available ?? v.in_stock) ?? true;
+      if (v.id) finalVariantAvailMap[v.id] = avail;
+      if (v.weight) finalVariantAvailMap[v.weight] = avail;
+      if (v.name) finalVariantAvailMap[v.name] = avail;
     });
 
     const activeVariantOrder = Array.isArray(updates.variants)
-      ? updates.variants.map((v) => v.id || v.name || v.weight)
+      ? updatedVariants.map((v) => v.id || v.name || v.weight)
       : (product.nutrition_facts?.variant_order || []);
 
-    if (Object.keys(finalVariantStocksMap).length > 0 || activeVariantOrder.length > 0) {
-      await supabase
-        .from('products')
-        .update({
-          nutrition_facts: {
-            ...(typeof product.nutrition_facts === 'object' && product.nutrition_facts !== null ? product.nutrition_facts : {}),
-            variant_stocks: finalVariantStocksMap,
-            variant_order: activeVariantOrder,
-          },
-        })
-        .eq('id', id);
-    }
+    const finalNutritionFactsToSave = {
+      ...(typeof product.nutrition_facts === 'object' && product.nutrition_facts !== null ? product.nutrition_facts : {}),
+      nutrition_order: nutritionOrder,
+      variant_order: activeVariantOrder,
+      availability: {
+        product: productAvailable,
+        variants: finalVariantAvailMap,
+      },
+    };
+
+    await supabase
+      .from('products')
+      .update({ nutrition_facts: finalNutritionFactsToSave })
+      .eq('id', id);
 
     const rawFormattedVariants = updatedVariants.map((v, idx) => {
-      const origV = updates.variants && updates.variants[idx];
-      const vStock = finalVariantStocksMap[v.id] !== undefined
-        ? finalVariantStocksMap[v.id]
-        : (finalVariantStocksMap[v.weight] !== undefined ? finalVariantStocksMap[v.weight] : (v.in_stock ? 50 : 0));
+      const ownAvail = resolveVariantOwnAvailability(v, { nutrition_facts: finalNutritionFactsToSave });
+      const effectiveAvailable = productAvailable && ownAvail;
       return {
         id: v.id,
         name: v.name,
@@ -1561,8 +1446,10 @@ export const updateProduct = async (req, res) => {
         discountValue: Number(v.discount_value || 0),
         shippingWeight: v.shipping_weight !== undefined && v.shipping_weight !== null ? Number(v.shipping_weight) : null,
         sku: v.sku || '',
-        stock: vStock,
-        inStock: vStock > 0,
+        isAvailable: ownAvail,
+        is_available: ownAvail,
+        effectiveAvailable,
+        inStock: effectiveAvailable,
         sort_order: v.sort_order ?? (idx + 1),
         display_order: v.display_order ?? (idx + 1),
       };
@@ -1570,12 +1457,8 @@ export const updateProduct = async (req, res) => {
 
     const formattedVariants = sortVariantsHelper(rawFormattedVariants, activeVariantOrder);
 
-    const totalStock = formattedVariants.length > 0
-      ? formattedVariants.reduce((acc, v) => acc + (v.stock || 0), 0)
-      : (updates.stock !== undefined && updates.stock !== null && updates.stock !== '' ? Number(updates.stock) : 100);
-
-    const inStockUpdated = formattedVariants.filter(v => v.stock > 0 && v.price > 0);
-    const candidateUpdated = inStockUpdated.length > 0 ? inStockUpdated : formattedVariants.filter(v => v.price > 0);
+    const availUpdated = formattedVariants.filter((v) => v.effectiveAvailable && v.price > 0);
+    const candidateUpdated = availUpdated.length > 0 ? availUpdated : formattedVariants.filter((v) => v.price > 0);
     const lowestUpdated = candidateUpdated.length > 0
       ? candidateUpdated.reduce((min, curr) => (curr.price < min.price ? curr : min), candidateUpdated[0])
       : (formattedVariants[0] || null);
@@ -1628,7 +1511,9 @@ export const updateProduct = async (req, res) => {
       originalPrice: baseOriginalPrice,
       startingPrice: basePrice,
       shippingWeight: product.shipping_weight !== undefined && product.shipping_weight !== null ? Number(product.shipping_weight) : null,
-      stock: totalStock,
+      isAvailable: productAvailable,
+      is_available: productAvailable,
+      inStock: productAvailable,
       sku: product.sku || updates.sku || 'MLS-PRD',
       status: product.is_active !== false ? 'active' : 'inactive',
       image: primaryUrl,
@@ -1641,7 +1526,8 @@ export const updateProduct = async (req, res) => {
       allergens: product.allergens || '',
       benefits: product.benefits || [],
       targetAudience: product.target_audience || '',
-      nutritionFacts: withoutShippingWeight(product.nutrition_facts),
+      nutritionFacts: normalizeAndOrderNutritionFacts(finalNutritionFactsToSave, nutritionOrder),
+      nutritionOrder,
       pieces: product.nutrition_facts?.pieces || updates.pieces || '',
       isFeatured: product.is_featured !== false,
       variants: formattedVariants,
@@ -1660,6 +1546,65 @@ export const updateProduct = async (req, res) => {
   } catch (error) {
     console.error('updateProduct Catch Error:', error);
     return res.status(500).json({ message: 'Error updating product', error: error.message });
+  }
+};
+
+/**
+ * PATCH /api/products/:id/availability  { isAvailable: boolean }
+ * Toggles main product availability without altering individual variant availability settings.
+ */
+export const toggleProductAvailability = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const isAvailable = parseBool(req.body?.isAvailable ?? req.body?.is_available);
+    if (typeof isAvailable !== 'boolean') {
+      return res.status(400).json({ message: 'isAvailable boolean is required.' });
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('products')
+      .select('id, is_available, nutrition_facts')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchErr || !existing) {
+      return res.status(404).json({ message: 'Product not found.' });
+    }
+
+    const existingFacts = (typeof existing.nutrition_facts === 'object' && existing.nutrition_facts !== null)
+      ? existing.nutrition_facts
+      : {};
+    const existingAvail = (typeof existingFacts.availability === 'object' && existingFacts.availability !== null)
+      ? existingFacts.availability
+      : {};
+
+    const updatedFacts = {
+      ...existingFacts,
+      availability: {
+        ...existingAvail,
+        product: isAvailable,
+      },
+    };
+
+    const { error: updateErr } = await safeUpdateProduct(id, {
+      is_available: isAvailable,
+      nutrition_facts: updatedFacts,
+      updated_at: new Date(),
+    });
+
+    if (updateErr) {
+      return res.status(500).json({ message: 'Failed to update product availability.', error: updateErr.message });
+    }
+
+    return res.json({
+      success: true,
+      id: existing.id,
+      isAvailable,
+      is_available: isAvailable,
+    });
+  } catch (error) {
+    console.error('toggleProductAvailability Catch Error:', error);
+    return res.status(500).json({ message: 'Error updating product availability', error: error.message });
   }
 };
 

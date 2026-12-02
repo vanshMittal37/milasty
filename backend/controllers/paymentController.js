@@ -12,6 +12,7 @@ import { getFreeDeliveryThreshold, qualifiesForFreeDelivery, FREE_DELIVERY_TYPE 
 import { triggerOrderNotificationAsync } from '../services/orderNotificationService.js';
 import { triggerEventAsync } from '../services/whatsappEventService.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
+import { validateOrderItemsAvailability } from '../utils/productAvailability.js';
 
 // Payment sessions (keyed by razorpay_order_id): cart, address, totals and the selected shipping
 // rate captured before payment. Kept in memory for speed AND persisted in the Supabase
@@ -190,12 +191,22 @@ export const createPaymentSession = async (req, res) => {
       formattedAddress = String(shippingAddress || '');
     }
 
-    // Server-side product price & stock validation
+    // Server-side product price & availability validation
     const productIds = items.map((i) => i.productId || i.product_id).filter(Boolean);
     const { data: dbProducts } = await supabase
       .from('products')
       .select('*, product_variants(*)')
       .in('id', productIds);
+
+    const availCheck = validateOrderItemsAvailability(items, dbProducts || []);
+    if (!availCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        code: 'ITEM_UNAVAILABLE',
+        unavailableItems: availCheck.unavailableItems,
+        message: availCheck.message,
+      });
+    }
 
     let subtotal = 0;
     const validatedItems = [];
@@ -874,61 +885,7 @@ export const finalizeOrderFromPayment = async ({
     throw e; // Re-throw so verifyRazorpayPayment returns a 500
   }
 
-  // Stock Deduction
-  if (session?.items && session.items.length > 0) {
-    for (const item of session.items) {
-      const targetId = item.product_id;
-      const vName = item.variant_name;
-      if (targetId) {
-        try {
-          const { data: dbProduct } = await supabase
-            .from('products')
-            .select('*, product_variants(*)')
-            .eq('id', targetId)
-            .maybeSingle();
-
-          if (dbProduct) {
-            const dbVariant = (dbProduct.product_variants || []).find((v) => 
-              v.name === vName || v.weight === vName || v.id === vName
-            );
-            const variantStocksMap = { ...(dbProduct.nutrition_facts?.variant_stocks || {}) };
-            const keyName = vName || dbVariant?.id || dbVariant?.weight || dbVariant?.name;
-            const currentStock = dbVariant && dbVariant.stock !== undefined && dbVariant.stock !== null
-              ? Number(dbVariant.stock)
-              : (keyName && variantStocksMap[keyName] !== undefined 
-                ? Number(variantStocksMap[keyName]) 
-                : (dbVariant?.in_stock ? 50 : 0));
-
-            const newStock = Math.max(0, currentStock - (item.quantity || 1));
-
-            if (keyName) variantStocksMap[keyName] = newStock;
-            const updatedNutritionFacts = {
-              ...(typeof dbProduct.nutrition_facts === 'object' && dbProduct.nutrition_facts !== null ? dbProduct.nutrition_facts : {}),
-              variant_stocks: variantStocksMap,
-            };
-
-            await supabase
-              .from('products')
-              .update({ nutrition_facts: updatedNutritionFacts })
-              .eq('id', dbProduct.id);
-
-            if (dbVariant) {
-              const updatePayload = { in_stock: newStock > 0 };
-              if (dbVariant.stock !== undefined && dbVariant.stock !== null) {
-                updatePayload.stock = newStock;
-              }
-              await supabase
-                .from('product_variants')
-                .update(updatePayload)
-                .eq('id', dbVariant.id);
-            }
-          }
-        } catch (stkErr) {
-          console.warn('Stock deduction notice:', stkErr.message);
-        }
-      }
-    }
-  }
+  // Made-to-order model: no numerical stock deduction on verified payment.
 
   // Update session status to paid
   if (session) {

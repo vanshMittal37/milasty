@@ -5,7 +5,6 @@ import {
   Plus, RefreshCw, CheckCircle, TrendingUp, ChevronRight, MessageSquare, Ticket, AlertCircle, XCircle
 } from 'lucide-react';
 import api from '../../api/axios';
-import { LOW_STOCK_THRESHOLD } from '../../config/constants';
 
 // Same rules as GET /orders/admin/analytics: revenue = paid & not cancelled, or COD once delivered.
 // Days are Indian calendar days.
@@ -76,6 +75,7 @@ export default function AdminDashboardMain() {
   const [reviews, setReviews] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [togglingProductId, setTogglingProductId] = useState(null);
   const [timeOfDay, setTimeOfDay] = useState('Good morning');
   const [activeRange, setActiveRange] = useState('7 Days');
 
@@ -117,6 +117,25 @@ export default function AdminDashboardMain() {
     }
   };
 
+  const handleQuickToggleAvailability = async (productId, nextAvailable) => {
+    setTogglingProductId(productId);
+    setProducts((prev) =>
+      prev.map((item) =>
+        (item._id || item.id) === productId
+          ? { ...item, isAvailable: nextAvailable, is_available: nextAvailable, inStock: nextAvailable }
+          : item
+      )
+    );
+    try {
+      await api.patch(`/products/${productId}/availability`, { isAvailable: nextAvailable });
+    } catch (err) {
+      console.error('Quick availability toggle failed:', err);
+      fetchDashboardData();
+    } finally {
+      setTogglingProductId(null);
+    }
+  };
+
   if (loading) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '1rem' }}>
@@ -146,51 +165,45 @@ export default function AdminDashboardMain() {
     );
   }
 
-  // Parse products & variants for exact stock alerts
-  const lowStockItems = [];
-  const outOfStockItems = [];
+  // Parse products & variants for availability overview
+  const availableProducts = [];
+  const unavailableProducts = [];
+  const unavailableItems = [];
 
   products.forEach((p) => {
+    const pid = p._id || p.id || p.slug;
+    const isProdAvail = p.isAvailable !== false && p.is_available !== false && p.inStock !== false;
+    if (isProdAvail) availableProducts.push(p);
+    else unavailableProducts.push(p);
+
     const hasVariants = Array.isArray(p.variants) && p.variants.length > 0;
-    if (hasVariants) {
-      p.variants.forEach((v) => {
-        const vStock = Number(v.stock !== undefined && v.stock !== null ? v.stock : (v.in_stock ? 50 : 0));
-        const item = {
-          productId: p._id || p.slug,
-          title: p.title,
-          variantName: v.name || v.weight || 'Variant',
-          weight: v.weight || '',
-          price: v.price || p.price,
-          stock: vStock,
-          image: p.image,
-        };
-        if (vStock === 0) {
-          outOfStockItems.push(item);
-        } else if (vStock <= LOW_STOCK_THRESHOLD) {
-          lowStockItems.push(item);
-        }
-      });
-    } else {
-      const pStock = Number(p.stock !== undefined && p.stock !== null ? p.stock : 0);
-      const item = {
+    if (!isProdAvail) {
+      unavailableItems.push({
+        id: pid,
         productId: p._id || p.slug,
         title: p.title,
-        variantName: null,
-        weight: '',
-        price: p.price,
-        stock: pStock,
+        reason: 'Product Unavailable',
+        canQuickEnable: true,
         image: p.image,
-      };
-      if (pStock === 0) {
-        outOfStockItems.push(item);
-      } else if (pStock <= LOW_STOCK_THRESHOLD) {
-        lowStockItems.push(item);
-      }
+      });
+    } else if (hasVariants) {
+      p.variants.forEach((v) => {
+        const ownAvail = v.isAvailable !== undefined
+          ? Boolean(v.isAvailable)
+          : (v.is_available !== undefined ? Boolean(v.is_available) : (v.in_stock !== false));
+        if (!ownAvail) {
+          unavailableItems.push({
+            id: `${pid}-${v.id || v.name}`,
+            productId: p._id || p.slug,
+            title: p.title,
+            reason: `${v.name || v.weight || 'Variant'} Unavailable`,
+            canQuickEnable: false,
+            image: p.image,
+          });
+        }
+      });
     }
   });
-
-  lowStockItems.sort((a, b) => a.stock - b.stock);
-  outOfStockItems.sort((a, b) => a.stock - b.stock);
 
   const isCatalogConnected = !error && Array.isArray(products);
   const isCustomersConnected = !error && stats !== null;
@@ -228,24 +241,24 @@ export default function AdminDashboardMain() {
       topColor: '#3B82F6',
     },
     {
-      label: 'Low Stock Variants',
-      value: lowStockItems.length,
-      sub: lowStockItems.length > 0 ? `${lowStockItems.length} Need Restock` : 'Stock Optimal',
-      sub2: `Threshold <= ${LOW_STOCK_THRESHOLD} units`,
-      icon: AlertTriangle,
-      color: lowStockItems.length > 0 ? '#F59E0B' : '#C68A3A',
-      bg: lowStockItems.length > 0 ? 'rgba(245,158,11,0.12)' : 'rgba(198,138,58,0.12)',
-      topColor: lowStockItems.length > 0 ? '#F59E0B' : '#C68A3A',
+      label: 'Available Products',
+      value: availableProducts.length,
+      sub: `${availableProducts.length} Active in Shop`,
+      sub2: 'Freshly prepared to order',
+      icon: CheckCircle,
+      color: '#2E7D32',
+      bg: '#EDF7EE',
+      topColor: '#2E7D32',
     },
     {
-      label: 'Out of Stock Variants',
-      value: outOfStockItems.length,
-      sub: outOfStockItems.length > 0 ? `${outOfStockItems.length} Unavailable` : 'All Available',
-      sub2: 'Stock = 0 units',
-      icon: XCircle,
-      color: outOfStockItems.length > 0 ? '#C62828' : '#2E7D32',
-      bg: outOfStockItems.length > 0 ? '#FEECEC' : '#EDF7EE',
-      topColor: outOfStockItems.length > 0 ? '#C62828' : '#2E7D32',
+      label: 'Unavailable Products',
+      value: unavailableProducts.length,
+      sub: unavailableProducts.length > 0 ? `${unavailableProducts.length} Paused` : 'All Available',
+      sub2: 'Currently hidden from purchase',
+      icon: unavailableProducts.length > 0 ? XCircle : CheckCircle,
+      color: unavailableProducts.length > 0 ? '#C62828' : '#2E7D32',
+      bg: unavailableProducts.length > 0 ? '#FEECEC' : '#EDF7EE',
+      topColor: unavailableProducts.length > 0 ? '#C62828' : '#2E7D32',
     },
   ];
 
@@ -412,90 +425,79 @@ export default function AdminDashboardMain() {
           )}
         </div>
 
-        {/* Inventory Attention Alerts */}
+        {/* Product Availability Overview */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          
-          {/* Out of stock box */}
-          {outOfStockItems.length > 0 && (
-            <div className="admin-card" style={{ display: 'flex', flexDirection: 'column', borderColor: 'rgba(198, 40, 40, 0.2)' }}>
-              <div style={{ marginBottom: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <h3 style={{ fontSize: '0.95rem', fontFamily: 'var(--font-serif)', color: '#C62828', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                    <XCircle size={16} color="#FF8A87" /> OUT OF STOCK
-                  </h3>
-                  <p style={{ fontSize: '0.75rem', color: '#665A52', margin: '0.15rem 0 0', fontWeight: '600' }}>
-                    {outOfStockItems.length} {outOfStockItems.length === 1 ? 'variant is unavailable' : 'variants are unavailable'}
-                  </p>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                {outOfStockItems.slice(0, 3).map((item, idx) => (
-                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.65rem 0.85rem', background: 'rgba(217, 83, 79, 0.12)', borderRadius: '10px', border: '1px solid rgba(217, 83, 79, 0.25)' }}>
-                    <img src={item.image} alt={item.title} style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(231,222,213,0.6)' }} />
-                    <div style={{ flexGrow: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#21150F', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {item.title}
-                      </div>
-                      <div style={{ fontSize: '0.74rem', color: '#FF8A87', fontWeight: '700' }}>
-                        {item.variantName ? `${item.variantName} · ` : ''}Out of Stock
-                      </div>
-                    </div>
-                    <Link to={`/admin/products/edit/${item.productId}`} className="admin-btn-secondary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.72rem', textDecoration: 'none' }}>
-                      Manage →
-                    </Link>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Low Stock Alert Box */}
           <div className="admin-card" style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
-            <div style={{ marginBottom: '0.75rem' }}>
-              <h3 style={{ fontSize: '0.95rem', fontFamily: 'var(--font-serif)', color: '#21150F', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <AlertTriangle size={16} color="#FBBF24" /> LOW STOCK ALERT
-              </h3>
-              <p style={{ fontSize: '0.75rem', color: '#665A52', margin: '0.15rem 0 0', fontWeight: '600' }}>
-                {lowStockItems.length} {lowStockItems.length === 1 ? 'variant needs attention' : 'variants need attention'}
-              </p>
+            <div style={{ marginBottom: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+              <div>
+                <h3 style={{ fontSize: '0.95rem', fontFamily: 'var(--font-serif)', color: '#21150F', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  {unavailableItems.length > 0 ? <XCircle size={16} color="#C62828" /> : <CheckCircle size={16} color="#2E7D32" />}
+                  PRODUCT AVAILABILITY
+                </h3>
+                <p style={{ fontSize: '0.75rem', color: '#665A52', margin: '0.15rem 0 0', fontWeight: '600' }}>
+                  {unavailableItems.length > 0
+                    ? `${unavailableItems.length} ${unavailableItems.length === 1 ? 'item is currently paused' : 'items are currently paused'}`
+                    : 'All products & variants are available'}
+                </p>
+              </div>
             </div>
 
             <div style={{ flexGrow: 1 }}>
-              {lowStockItems.length > 0 ? (
+              {unavailableItems.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                  {lowStockItems.slice(0, 4).map((item, idx) => (
-                    <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.65rem 0.85rem', background: 'rgba(245, 158, 11, 0.12)', borderRadius: '10px', border: '1px solid rgba(245, 158, 11, 0.25)' }}>
+                  {unavailableItems.slice(0, 5).map((item) => (
+                    <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.65rem 0.85rem', background: 'rgba(217, 83, 79, 0.08)', borderRadius: '10px', border: '1px solid rgba(217, 83, 79, 0.22)' }}>
                       <img src={item.image} alt={item.title} style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(231,222,213,0.6)' }} />
                       <div style={{ flexGrow: 1, minWidth: 0 }}>
                         <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#21150F', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {item.title}
                         </div>
-                        <div style={{ fontSize: '0.74rem', color: '#FBBF24', fontWeight: '700' }}>
-                          {item.variantName ? `${item.variantName} · ` : ''}Only {item.stock} left (Rs.{item.price})
+                        <div style={{ fontSize: '0.72rem', color: '#C62828', fontWeight: '700' }}>
+                          {item.reason}
                         </div>
                       </div>
-                      <Link to={`/admin/products/edit/${item.productId}`} className="admin-btn-secondary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.72rem', textDecoration: 'none' }}>
-                        Manage →
-                      </Link>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
+                        {item.canQuickEnable && (
+                          <button
+                            type="button"
+                            disabled={togglingProductId === item.productId}
+                            onClick={() => handleQuickToggleAvailability(item.productId, true)}
+                            style={{
+                              padding: '0.32rem 0.55rem',
+                              fontSize: '0.7rem',
+                              fontWeight: '800',
+                              borderRadius: '6px',
+                              border: '1px solid #86EFAC',
+                              backgroundColor: '#E3EEDC',
+                              color: '#166534',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Enable
+                          </button>
+                        )}
+                        <Link to={`/admin/products/edit/${item.productId}`} className="admin-btn-secondary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.72rem', textDecoration: 'none' }}>
+                          Manage →
+                        </Link>
+                      </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                                <div style={{ padding: '1.5rem 1rem', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', backgroundColor: 'rgba(46, 125, 50, 0.08)', borderRadius: '10px', border: '1px dashed rgba(46, 125, 50, 0.25)' }}>
+                <div style={{ padding: '1.5rem 1rem', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', backgroundColor: 'rgba(46, 125, 50, 0.08)', borderRadius: '10px', border: '1px dashed rgba(46, 125, 50, 0.25)' }}>
                   <CheckCircle size={24} color="#2E7D32" />
-                  <span style={{ fontSize: '0.84rem', fontWeight: '800', color: '#2E7D32' }}>Inventory looks healthy</span>
-                  <span style={{ fontSize: '0.72rem', color: '#888888', fontWeight: '500' }}>No variant products are low on stock.</span>
+                  <span style={{ fontSize: '0.84rem', fontWeight: '800', color: '#2E7D32' }}>Full Catalog Available</span>
+                  <span style={{ fontSize: '0.72rem', color: '#888888', fontWeight: '500' }}>All freshly made-to-order items are active for customers.</span>
                 </div>
               )}
             </div>
 
             <Link to="/admin/products" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', fontSize: '0.8rem', fontWeight: '800', color: '#C68A3A', textDecoration: 'none', marginTop: '0.85rem', borderTop: '1px solid rgba(231, 222, 213, 0.6)', paddingTop: '0.75rem' }}>
-              Manage Inventory <ArrowUpRight size={14} />
+              Manage Availability <ArrowUpRight size={14} />
             </Link>
+          </div>
         </div>
       </div>
-    </div>
 
       {/* -€-€ RECENT ORDERS TABLE -€-€ */}
       <div className="admin-card" style={{ padding: 0, overflow: 'hidden' }}>

@@ -115,7 +115,12 @@ export default function ProductDetail() {
         setSelectedImageIndex(0);
 
         if (res.data.variants && res.data.variants.length > 0) {
-          const availIdx = res.data.variants.findIndex((v) => (v.stock !== undefined ? v.stock : 50) > 0);
+          const isProdAvail = res.data.isAvailable !== false && res.data.is_available !== false && res.data.inStock !== false;
+          const availIdx = res.data.variants.findIndex((v) =>
+            v.effectiveAvailable !== undefined
+              ? Boolean(v.effectiveAvailable)
+              : (isProdAvail && v.isAvailable !== false && v.is_available !== false && v.in_stock !== false)
+          );
           setSelectedVariantIndex(availIdx >= 0 ? availIdx : 0);
         }
         fetchRelated(res.data.category, res.data._id || res.data.slug);
@@ -261,10 +266,19 @@ export default function ProductDetail() {
   const hasVariants = product.variants && product.variants.length > 0;
   const selectedVariant = hasVariants ? (product.variants[selectedVariantIndex] || product.variants[0]) : null;
 
-  // Variant stock resolution
-  const currentStock = hasVariants
-    ? (selectedVariant?.stock !== undefined && selectedVariant?.stock !== null ? Number(selectedVariant.stock) : 50)
-    : (product.stock !== undefined && product.stock !== null ? Number(product.stock) : 50);
+  // Availability resolution (product availability cascades to all variants without erasing saved variant state)
+  const isProductAvailable =
+    product.isAvailable !== false &&
+    product.is_available !== false &&
+    product.inStock !== false;
+  const isVariantAvailable = (v) => {
+    if (!v) return isProductAvailable;
+    if (v.effectiveAvailable !== undefined) return Boolean(v.effectiveAvailable);
+    return isProductAvailable && v.isAvailable !== false && v.is_available !== false && v.in_stock !== false;
+  };
+  const isCurrentlyAvailable = hasVariants
+    ? (isProductAvailable && isVariantAvailable(selectedVariant))
+    : isProductAvailable;
 
   const currentPrice = hasVariants ? Number(selectedVariant?.price || 0) : Number(product.price || 0);
   const currentOriginalPrice = hasVariants
@@ -303,10 +317,7 @@ export default function ProductDetail() {
   const wishlisted = isInWishlist(product._id || product.id || product.slug);
 
   const handleQuantityIncrease = () => {
-    if (quantity >= currentStock) {
-      if (showToast) showToast("You've reached the maximum available quantity for this pack.");
-      return;
-    }
+    if (!isCurrentlyAvailable) return;
     setQuantity((prev) => prev + 1);
   };
 
@@ -322,14 +333,19 @@ export default function ProductDetail() {
       return;
     }
 
-    if (currentStock <= 0) {
-      if (showToast) showToast('This item is currently out of stock.');
+    if (!isCurrentlyAvailable) {
+      if (showToast) showToast('This item is currently unavailable.');
       return;
     }
 
     setBtnText('Adding...');
     try {
-      await addToCart(product, selectedVariant, quantity, customizationNote);
+      const added = await addToCart(product, selectedVariant, quantity, customizationNote);
+      if (added === false) {
+        setBtnText('Unavailable');
+        setTimeout(() => setBtnText('Add to Cart'), 2000);
+        return;
+      }
       setBtnText('✓ Added to Cart');
       setTimeout(() => setBtnText('Add to Cart'), 2000);
     } catch (e) {
@@ -339,9 +355,24 @@ export default function ProductDetail() {
   };
 
   // Safe nutrition facts normalized list
-  // Pricing / inventory keys can live in the same JSON blob — never show them to customers
-  // Internal fields stored alongside nutrition data — never shown to customers (shipping weight is courier-only, SEO internal keys)
-  const HIDDEN_NUTRITION_KEYS = new Set(['baseprice', 'discounttype', 'discountvalue', 'variantstocks', 'pieces', 'stock', 'stockquantity', 'shippingweight', 'seo', 'seometadata', '_seo']);
+  // Pricing / internal keys can live in the same JSON blob — never show them to customers
+  const HIDDEN_NUTRITION_KEYS = new Set([
+    'baseprice',
+    'discounttype',
+    'discountvalue',
+    'variantstocks',
+    'variantorder',
+    'nutritionorder',
+    'availability',
+    'pieces',
+    'stock',
+    'stockquantity',
+    'shippingweight',
+    'netweight',
+    'seo',
+    'seometadata',
+    '_seo',
+  ]);
   const normalizeKey = (str) => String(str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   // null / undefined / '' / whitespace-only count as "not entered"; a genuinely stored 0 is kept
   const hasMeaningfulValue = (val) => val !== null && val !== undefined && String(val).trim() !== '';
@@ -370,7 +401,21 @@ export default function ProductDetail() {
           unit: item.unit ?? ''
         }));
     } else if (typeof raw === 'object') {
-      list = Object.entries(raw).map(([key, val]) => {
+      const explicitOrder = Array.isArray(product.nutritionOrder)
+        ? product.nutritionOrder
+        : (Array.isArray(raw.nutrition_order) ? raw.nutrition_order : []);
+      const orderIdx = new Map(explicitOrder.map((k, idx) => [String(k), idx]));
+
+      const entries = Object.entries(raw);
+      if (orderIdx.size > 0) {
+        entries.sort(([a], [b]) => {
+          const ia = orderIdx.has(a) ? orderIdx.get(a) : Number.MAX_SAFE_INTEGER;
+          const ib = orderIdx.has(b) ? orderIdx.get(b) : Number.MAX_SAFE_INTEGER;
+          return ia - ib;
+        });
+      }
+
+      list = entries.map(([key, val]) => {
         if (typeof val === 'object' && val !== null) {
           return { key, label: val.label || toLabel(key), value: val.value, unit: val.unit ?? '' };
         }
@@ -946,8 +991,7 @@ export default function ProductDetail() {
                 <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
                   {product.variants.map((v, index) => {
                     const isSelected = index === selectedVariantIndex;
-                    const vStock = v.stock !== undefined && v.stock !== null ? Number(v.stock) : 50;
-                    const isVOut = vStock <= 0;
+                    const isVUnavailable = !isVariantAvailable(v);
                     const hasBothNames = v.name && v.weight && String(v.name).trim().toLowerCase() !== String(v.weight).trim().toLowerCase();
 
                     return (
@@ -971,7 +1015,7 @@ export default function ProductDetail() {
                           gap: '0.15rem',
                           transition: 'all 0.2s',
                           boxShadow: isSelected ? '0 4px 14px rgba(47, 107, 58, 0.15)' : 'none',
-                          opacity: isVOut ? 0.6 : 1
+                          opacity: isVUnavailable ? 0.6 : 1
                         }}
                       >
                         <span style={{ fontSize: '0.9rem', fontWeight: '800' }}>{v.name || v.weight || 'Pack'}</span>
@@ -981,8 +1025,8 @@ export default function ProductDetail() {
                           </span>
                         )}
                         <span style={{ fontSize: '0.78rem', color: isSelected ? '#2F6B3A' : '#654B38', fontWeight: '700' }}>₹{v.price}</span>
-                        {isVOut && (
-                          <span style={{ fontSize: '0.62rem', color: '#dc2626', fontWeight: '800', textTransform: 'uppercase' }}>Out of Stock</span>
+                        {isVUnavailable && (
+                          <span style={{ fontSize: '0.62rem', color: '#dc2626', fontWeight: '800', textTransform: 'uppercase' }}>Unavailable</span>
                         )}
                       </button>
                     );
@@ -991,13 +1035,12 @@ export default function ProductDetail() {
               </div>
             )}
 
-            {/* Stock counts are not shown to customers — only a no-quantity notice when unavailable.
-                Inventory checks on Add to Cart are unchanged. */}
-            {currentStock <= 0 && (
+            {/* Availability notice when product or selected variant is paused */}
+            {!isCurrentlyAvailable && (
               <div style={{ marginTop: '0.25rem' }}>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', backgroundColor: '#fee2e2', color: '#dc2626', border: '1px solid #fca5a5', padding: '0.45rem 0.85rem', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
                   <AlertTriangle size={15} />
-                  <span>Out of Stock</span>
+                  <span>{!isProductAvailable ? 'Temporarily Unavailable' : 'Selected Pack Temporarily Unavailable'}</span>
                 </div>
               </div>
             )}
@@ -1074,17 +1117,17 @@ export default function ProductDetail() {
                 <button
                   type="button"
                   onClick={handleQuantityDecrease}
-                  disabled={quantity <= 1 || currentStock <= 0}
+                  disabled={quantity <= 1 || !isCurrentlyAvailable}
                   style={{
                     backgroundColor: 'transparent',
                     border: 'none',
-                    color: quantity <= 1 || currentStock <= 0 ? '#DCC8AE' : '#32180D',
+                    color: quantity <= 1 || !isCurrentlyAvailable ? '#DCC8AE' : '#32180D',
                     width: '32px',
                     height: '32px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    cursor: quantity <= 1 || currentStock <= 0 ? 'not-allowed' : 'pointer',
+                    cursor: quantity <= 1 || !isCurrentlyAvailable ? 'not-allowed' : 'pointer',
                   }}
                 >
                   <Minus size={14} />
@@ -1095,17 +1138,17 @@ export default function ProductDetail() {
                 <button
                   type="button"
                   onClick={handleQuantityIncrease}
-                  disabled={quantity >= currentStock || currentStock <= 0}
+                  disabled={!isCurrentlyAvailable}
                   style={{
                     backgroundColor: 'transparent',
                     border: 'none',
-                    color: quantity >= currentStock || currentStock <= 0 ? '#DCC8AE' : '#32180D',
+                    color: !isCurrentlyAvailable ? '#DCC8AE' : '#32180D',
                     width: '32px',
                     height: '32px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    cursor: quantity >= currentStock || currentStock <= 0 ? 'not-allowed' : 'pointer',
+                    cursor: !isCurrentlyAvailable ? 'not-allowed' : 'pointer',
                   }}
                 >
                   <Plus size={14} />
@@ -1116,28 +1159,28 @@ export default function ProductDetail() {
               <button
                 type="button"
                 onClick={handleAddToCart}
-                disabled={currentStock <= 0}
+                disabled={!isCurrentlyAvailable}
                 style={{
                   flex: 1,
                   minWidth: '200px',
                   padding: '0.85rem 1.75rem',
                   borderRadius: '999px',
-                  backgroundColor: currentStock <= 0 ? '#E6D4BC' : '#2F6B3A',
-                  color: currentStock <= 0 ? '#806A57' : '#FFFFFF',
-                  border: currentStock <= 0 ? '1px solid #DCC8AE' : '1px solid #2F6B3A',
+                  backgroundColor: !isCurrentlyAvailable ? '#E6D4BC' : '#2F6B3A',
+                  color: !isCurrentlyAvailable ? '#806A57' : '#FFFFFF',
+                  border: !isCurrentlyAvailable ? '1px solid #DCC8AE' : '1px solid #2F6B3A',
                   fontSize: '0.95rem',
                   fontWeight: '850',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '0.5rem',
-                  cursor: currentStock <= 0 ? 'not-allowed' : 'pointer',
+                  cursor: !isCurrentlyAvailable ? 'not-allowed' : 'pointer',
                   transition: 'all 0.2s',
-                  boxShadow: currentStock > 0 ? '0 6px 20px rgba(47, 107, 58, 0.3)' : 'none'
+                  boxShadow: isCurrentlyAvailable ? '0 6px 20px rgba(47, 107, 58, 0.3)' : 'none'
                 }}
               >
-                <ShoppingBag size={18} color={currentStock > 0 ? '#FFFFFF' : '#806A57'} />
-                <span>{currentStock <= 0 ? 'Out of Stock' : btnText}</span>
+                <ShoppingBag size={18} color={isCurrentlyAvailable ? '#FFFFFF' : '#806A57'} />
+                <span>{!isCurrentlyAvailable ? 'Currently Unavailable' : btnText}</span>
               </button>
 
               {/* Wishlist Heart Button */}

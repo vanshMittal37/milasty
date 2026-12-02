@@ -12,7 +12,21 @@ import VariantEditButton from '../components/VariantEditButton';
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
-  const { cartItems, subtotal, appliedCoupon, couponDiscountAmount, updateCartItemCustomization, removeCartItemCustomization, clearCart, isFreeDelivery } = useCart();
+  const {
+    cartItems,
+    subtotal,
+    appliedCoupon,
+    couponDiscountAmount,
+    updateCartItemCustomization,
+    removeCartItemCustomization,
+    removeFromCart,
+    clearCart,
+    isFreeDelivery,
+    isCartItemAvailable,
+    hasUnavailableItems,
+    unavailableCartItems,
+    refreshCartAvailability,
+  } = useCart();
   const { user, isAuthenticated, addAddress, updateAddress } = useAuth();
   const { deliveryInfo, checkPincode } = useDelivery();
 
@@ -174,6 +188,11 @@ export default function CheckoutPage() {
     }
   }, []);
 
+  // Revalidate cart availability against live backend catalog on entering checkout
+  useEffect(() => {
+    refreshCartAvailability(true);
+  }, [refreshCartAvailability]);
+
   // Handle switching selected address
   const handleSelectAddress = (addr) => {
     const addrId = addr._id || addr.id;
@@ -267,7 +286,7 @@ export default function CheckoutPage() {
   const effectiveDeliveryFee = isFreeDelivery ? 0 : dynamicShippingFee;
 
   const effectiveGrandTotal = serverGrandTotal ?? (eligibleSubtotal + effectiveDeliveryFee);
-  const canPay = Boolean(shippingQuote) && !fetchingShippingFee;
+  const canPay = Boolean(shippingQuote) && !fetchingShippingFee && !hasUnavailableItems;
 
   if (cartItems.length === 0) {
     return (
@@ -349,6 +368,13 @@ export default function CheckoutPage() {
       return;
     }
 
+    const latestMap = await refreshCartAvailability(true);
+    const liveUnavailable = cartItems.some((item) => !isCartItemAvailable(item, latestMap));
+    if (hasUnavailableItems || liveUnavailable) {
+      setErrorMessage('One or more items in your cart are currently unavailable. Please remove them to complete checkout.');
+      return;
+    }
+
     setLoading(true);
     setErrorMessage('');
 
@@ -400,6 +426,12 @@ export default function CheckoutPage() {
           setShippingQuote({ deliveryFee: Number(data.deliveryFee), quoteId: data.quoteId || null });
           if (data.code === 'TOTAL_CHANGED') setServerGrandTotal(Number(data.grandTotal));
           setErrorMessage(data.message);
+          setLoading(false);
+          return;
+        }
+        if (data?.code === 'ITEM_UNAVAILABLE') {
+          await refreshCartAvailability(true);
+          setErrorMessage(data.message || 'One or more items in your cart are currently unavailable.');
           setLoading(false);
           return;
         }
@@ -913,10 +945,31 @@ export default function CheckoutPage() {
                 Order Summary
               </h3>
 
+              {hasUnavailableItems && (
+                <div style={{
+                  padding: '0.85rem 1rem',
+                  borderRadius: '12px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FCA5A5',
+                  color: '#991B1B',
+                  fontSize: '0.82rem',
+                  fontWeight: '700',
+                  marginBottom: '1rem',
+                  lineHeight: 1.4,
+                }}>
+                  {unavailableCartItems.length === 1
+                    ? '1 item in your cart is currently unavailable. Please remove it before paying.'
+                    : `${unavailableCartItems.length} items in your cart are currently unavailable. Please remove them before paying.`}
+                </div>
+              )}
+
               {/* Items listing */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '1.5rem', borderBottom: '1px solid #E4D1B7' }}>
-                {cartItems.map((item, idx) => (
-                  <div key={item.cartItemId || item.key || idx} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingBottom: '0.85rem', borderBottom: idx === cartItems.length - 1 ? 'none' : '1px dashed #E4D1B7' }}>
+                {cartItems.map((item, idx) => {
+                  const itemKey = item.cartItemId || item.key || item.id;
+                  const itemAvailable = isCartItemAvailable(item);
+                  return (
+                  <div key={itemKey || idx} style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingBottom: '0.85rem', borderBottom: idx === cartItems.length - 1 ? 'none' : '1px dashed #E4D1B7', opacity: itemAvailable ? 1 : 0.8 }}>
                     <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
                       <img
                         src={item.image}
@@ -925,6 +978,20 @@ export default function CheckoutPage() {
                       />
                       <div style={{ flexGrow: 1 }}>
                         <h4 style={{ fontSize: '0.92rem', fontWeight: '800', color: '#2B140B', margin: '0 0 0.15rem 0', lineHeight: '1.25' }}>{item.title}</h4>
+                        {!itemAvailable && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '0.68rem', fontWeight: '800', backgroundColor: '#FEE2E2', color: '#991B1B', border: '1px solid #FCA5A5', padding: '0.1rem 0.45rem', borderRadius: '6px' }}>
+                              Temporarily Unavailable
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeFromCart(itemKey)}
+                              style={{ background: 'none', border: 'none', color: '#C0392B', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer', padding: 0, textDecoration: 'underline' }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
                         <div style={{ fontSize: '0.78rem', color: '#6B584C', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '0.78rem' }}>Qty: {item.quantity} • {item.variantName || 'Standard Pack'}</span>
                           <VariantEditButton item={item} />
@@ -984,7 +1051,8 @@ export default function CheckoutPage() {
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Order Summary: products, delivery, discount — no courier details */}
@@ -1085,6 +1153,8 @@ export default function CheckoutPage() {
               >
                 {loading ? (
                   <span>Initiating Secure Checkout...</span>
+                ) : hasUnavailableItems ? (
+                  <span>Remove Unavailable Items to Pay</span>
                 ) : fetchingShippingFee ? (
                   <span>Calculating delivery...</span>
                 ) : (

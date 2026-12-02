@@ -1,5 +1,9 @@
 import { supabase } from '../config/supabase.js';
 import { initialProducts } from '../data/seedData.js';
+import {
+  resolveProductAvailability,
+  resolveVariantOwnAvailability,
+} from '../utils/productAvailability.js';
 
 // Display defaults, used only if the section row is missing (never used as storage)
 const DEFAULT_SECTION = {
@@ -128,24 +132,38 @@ async function fetchAllProducts() {
     return dbProds.map(p => {
       const primaryImg = p.image_url || p.image || p.secondary_image_url || '';
       const priceVal = extractProductPrice(p);
+      const productAvail = resolveProductAvailability(p);
 
       let normalizedVariants = [];
       if (Array.isArray(p.product_variants) && p.product_variants.length > 0) {
-        normalizedVariants = p.product_variants.map(v => ({
-          id: v.id,
-          name: v.name || 'Standard Pack',
-          weight: v.weight || '',
-          price: Number(v.price || v.original_price || priceVal),
-          originalPrice: Number(v.original_price || v.price || priceVal),
-          inStock: v.in_stock !== false,
-        }));
+        normalizedVariants = p.product_variants.map(v => {
+          const ownAvail = resolveVariantOwnAvailability(v, p);
+          const effectiveAvail = productAvail && ownAvail;
+          return {
+            id: v.id,
+            name: v.name || 'Standard Pack',
+            weight: v.weight || '',
+            price: Number(v.price || v.original_price || priceVal),
+            originalPrice: Number(v.original_price || v.price || priceVal),
+            isAvailable: ownAvail,
+            effectiveAvailable: effectiveAvail,
+            inStock: effectiveAvail,
+          };
+        });
       } else if (Array.isArray(p.variants) && p.variants.length > 0) {
-        normalizedVariants = p.variants.map(v => ({
-          ...v,
-          price: Number(v.price || v.originalPrice || priceVal),
-        }));
+        normalizedVariants = p.variants.map(v => {
+          const ownAvail = v.isAvailable !== false && v.inStock !== false;
+          const effectiveAvail = productAvail && ownAvail;
+          return {
+            ...v,
+            price: Number(v.price || v.originalPrice || priceVal),
+            isAvailable: ownAvail,
+            effectiveAvailable: effectiveAvail,
+            inStock: effectiveAvail,
+          };
+        });
       } else {
-        normalizedVariants = [{ name: 'Standard Pack', price: priceVal, originalPrice: priceVal, inStock: true }];
+        normalizedVariants = [{ name: 'Standard Pack', price: priceVal, originalPrice: priceVal, isAvailable: true, effectiveAvailable: productAvail, inStock: productAvail }];
       }
 
       return {
@@ -156,6 +174,9 @@ async function fetchAllProducts() {
         image_url: primaryImg,
         price: priceVal,
         resolvedPrice: priceVal,
+        isAvailable: productAvail,
+        is_available: productAvail,
+        inStock: productAvail,
         variants: normalizedVariants,
       };
     });
