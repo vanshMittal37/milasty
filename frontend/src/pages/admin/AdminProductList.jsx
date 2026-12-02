@@ -89,13 +89,17 @@ export default function AdminProductList() {
   };
 
   const handleToggleAvailability = async (product) => {
-    const pid = product._id || product.id;
+    const pid = product._id || product.id || product.slug;
+    if (!pid) {
+      toast.error('Unable to identify this product.');
+      return;
+    }
     const currentlyAvailable = product.isAvailable !== false && product.is_available !== false && product.inStock !== false;
     const nextAvailable = !currentlyAvailable;
     setTogglingId(pid);
     setProducts((prev) =>
       prev.map((item) =>
-        (item._id || item.id) === pid
+        (item._id || item.id || item.slug) === pid
           ? {
               ...item,
               isAvailable: nextAvailable,
@@ -113,9 +117,20 @@ export default function AdminProductList() {
       )
     );
     try {
-      await api.patch(`/products/${pid}/availability`, { isAvailable: nextAvailable });
+      await api.patch(`/products/${encodeURIComponent(pid)}/availability`, { isAvailable: nextAvailable });
       toast.success(`${product.title} marked as ${nextAvailable ? 'Available' : 'Unavailable'}.`);
     } catch (e) {
+      if (e.response?.status === 404 || e.response?.status === 405) {
+        try {
+          await api.put(`/products/${encodeURIComponent(pid)}/availability`, { isAvailable: nextAvailable });
+          toast.success(`${product.title} marked as ${nextAvailable ? 'Available' : 'Unavailable'}.`);
+          return;
+        } catch (fallbackErr) {
+          fetchProducts();
+          toast.error(fallbackErr.response?.data?.message || e.response?.data?.message || 'Failed to update product availability.');
+          return;
+        }
+      }
       fetchProducts();
       toast.error(e.response?.data?.message || 'Failed to update product availability.');
     } finally {

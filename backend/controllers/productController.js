@@ -709,16 +709,36 @@ const labReportColumnsFromBody = (body) => {
  * any single column was missing, so e.g. the Bestseller choice and price edits were silently lost.
  */
 const MISSING_COLUMN_RE = [
-  /could not find the '([a-z0-9_]+)' column/i, // PostgREST PGRST204
-  /column "([a-z0-9_]+)"(?: of relation "[^"]+")? does not exist/i, // Postgres 42703
+  /could not find (?:the )?(?:column )?'([a-z0-9_]+)'(?: column)?(?: of (?:'?[a-z0-9_.]+'?))? in the schema cache/i, // PostgREST PGRST204
+  /could not find the '([a-z0-9_]+)' column/i, // PostgREST legacy
+  /column\s+"?(?:[a-z0-9_]+\.)?([a-z0-9_]+)"?\s+(?:of relation "[^"]+"\s+)?does not exist/i, // Postgres 42703
 ];
 const missingColumnFrom = (error) => {
-  const msg = String(error?.message || '');
+  const msg = String(error?.message || error?.details || error?.hint || '');
   for (const re of MISSING_COLUMN_RE) {
     const m = msg.match(re);
     if (m) return m[1];
   }
   return null;
+};
+
+const isUuidString = (val) =>
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(String(val || '').trim());
+
+/**
+ * Find a product row by UUID id or slug without explicitly listing optional columns
+ * (avoids SELECT failures when additive migrations such as 35_* haven't run yet).
+ */
+const findProductByIdOrSlug = async (identifier) => {
+  const raw = String(identifier || '').trim();
+  if (!raw) return { data: null, error: new Error('Product identifier is required') };
+
+  if (isUuidString(raw)) {
+    const { data, error } = await supabase.from('products').select('*').eq('id', raw).maybeSingle();
+    if (data || error) return { data, error };
+  }
+
+  return supabase.from('products').select('*').eq('slug', raw).maybeSingle();
 };
 
 export const runProductWrite = async (label, payload, write) => {
@@ -1144,11 +1164,15 @@ export const updateProduct = async (req, res) => {
       : (typeof updates.benefits === 'string' ? updates.benefits.split(',').map((s) => s.trim()).filter(Boolean) : []);
 
     const productAvailParsed = parseBool(updates.isAvailable ?? updates.is_available);
-    const { data: existingProdMeta } = await supabase
-      .from('products')
-      .select('id, is_available, nutrition_facts')
-      .eq('id', id)
-      .maybeSingle();
+    const { data: existingProdMeta, error: existingProdErr } = await findProductByIdOrSlug(id);
+    if (existingProdErr) {
+      console.error('Supabase Product Lookup Error:', existingProdErr);
+      return res.status(500).json({ message: existingProdErr.message || 'Database error loading product' });
+    }
+    if (!existingProdMeta) {
+      return res.status(404).json({ message: 'Product not found.' });
+    }
+    const targetId = existingProdMeta.id;
 
     const existingAvailability = existingProdMeta?.nutrition_facts?.availability || {};
     const productAvailable = productAvailParsed !== undefined
@@ -1227,7 +1251,7 @@ export const updateProduct = async (req, res) => {
         .from('products')
         .select('id')
         .eq('slug', newSlug)
-        .neq('id', id)
+        .neq('id', targetId)
         .maybeSingle();
       if (conflict) {
         return res.status(400).json({ message: `The URL slug "${newSlug}" is already in use by another product.` });
@@ -1240,7 +1264,7 @@ export const updateProduct = async (req, res) => {
           .from('products')
           .select('id')
           .or(`seo_slug.eq.${cleanSeoSlug},slug.eq.${cleanSeoSlug}`)
-          .neq('id', id)
+          .neq('id', targetId)
           .maybeSingle();
         if (conflictSeo) {
           return res.status(400).json({ message: `The SEO slug "${cleanSeoSlug}" is already in use by another product.` });
@@ -1305,6 +1329,7 @@ export const updateProduct = async (req, res) => {
       display_order: hasDisplayOrder ? displayOrderParsed.value : undefined,
       is_active: updates.status !== undefined ? updates.status === 'active' : undefined,
       is_available: productAvailParsed !== undefined ? productAvailParsed : undefined,
+      in_stock: productAvailParsed !== undefined ? productAvailParsed : undefined,
       updated_at: new Date(),
     };
 
@@ -1318,11 +1343,11 @@ export const updateProduct = async (req, res) => {
     // Remove undefined keys
     Object.keys(updatePayload).forEach((key) => updatePayload[key] === undefined && delete updatePayload[key]);
 
-    const { data: product, error } = await safeUpdateProduct(id, updatePayload);
+    const { data: product, error } = await safeUpdateProduct(targetId, updatePayload);
 
-    if (error) {
+    if (error || !product) {
       console.error('Supabase Product Update Error:', error);
-      return res.status(400).json({ message: error.message || 'Database error updating product' });
+      return res.status(error ? 400 : 404).json({ message: error?.message || 'Product not found.' });
     }
 
     let updatedVariants = [];
@@ -1335,9 +1360,9 @@ export const updateProduct = async (req, res) => {
 
         // Remove variants belonging to this product that were deleted by admin
         if (incomingIds.length > 0) {
-          await supabase.from('product_variants').delete().eq('product_id', id).not('id', 'in', `(${incomingIds.join(',')})`);
+          await supabase.from('product_variants').delete().eq('product_id', targetId).not('id', 'in', `(${incomingIds.join(',')})`);
         } else {
-          await supabase.from('product_variants').delete().eq('product_id', id);
+          await supabase.from('product_variants').delete().eq('product_id', targetId);
         }
 
         const variantRows = updates.variants.map((v, idx) => {
@@ -1356,7 +1381,7 @@ export const updateProduct = async (req, res) => {
             : ((v.shipping_weight !== undefined && v.shipping_weight !== '' && v.shipping_weight !== null) ? Number(v.shipping_weight) : null);
 
           const row = {
-            product_id: id,
+            product_id: targetId,
             name: v.name || 'Standard Pack',
             weight: v.weight || 'Standard',
             price: vPrice,
@@ -1397,11 +1422,11 @@ export const updateProduct = async (req, res) => {
 
         updatedVariants = [...savedExisting, ...savedNew];
       } else {
-        await supabase.from('product_variants').delete().eq('product_id', id);
+        await supabase.from('product_variants').delete().eq('product_id', targetId);
         updatedVariants = [];
       }
     } else {
-      const { data: existingV } = await supabase.from('product_variants').select('*').eq('product_id', id);
+      const { data: existingV } = await supabase.from('product_variants').select('*').eq('product_id', targetId);
       updatedVariants = existingV || [];
     }
 
@@ -1431,7 +1456,7 @@ export const updateProduct = async (req, res) => {
     await supabase
       .from('products')
       .update({ nutrition_facts: finalNutritionFactsToSave })
-      .eq('id', id);
+      .eq('id', targetId);
 
     const rawFormattedVariants = updatedVariants.map((v, idx) => {
       const ownAvail = resolveVariantOwnAvailability(v, { nutrition_facts: finalNutritionFactsToSave });
@@ -1467,13 +1492,13 @@ export const updateProduct = async (req, res) => {
     const baseOriginalPrice = lowestUpdated ? Number(lowestUpdated.originalPrice || lowestUpdated.price) : Number(updates.originalPrice || basePrice);
 
     // Sync category_products junction table on update
-    if (resolvedCatId && id) {
+    if (resolvedCatId && targetId) {
       try {
         // Remove old junction rows for this product
-        await supabase.from('category_products').delete().eq('product_id', id);
+        await supabase.from('category_products').delete().eq('product_id', targetId);
         // Insert new junction row
         await supabase.from('category_products').upsert(
-          [{ category_id: resolvedCatId, product_id: id }],
+          [{ category_id: resolvedCatId, product_id: targetId }],
           { onConflict: 'category_id,product_id' }
         );
       } catch (err) {
@@ -1483,16 +1508,16 @@ export const updateProduct = async (req, res) => {
 
     let savedImgs = [];
     if (updates.images !== undefined || updates.image_gallery !== undefined || updates.image !== undefined) {
-      savedImgs = await saveProductImages(id, updates.images || updates.image_gallery, updates.image, updates.secondaryImage);
+      savedImgs = await saveProductImages(targetId, updates.images || updates.image_gallery, updates.image, updates.secondaryImage);
       if (savedImgs.length > 0) {
         const primaryImg = savedImgs.find(i => i.is_primary) || savedImgs[0];
         const primaryUrl = primaryImg.image_url;
         const secondaryUrl = savedImgs.length > 1 ? savedImgs[1].image_url : primaryUrl;
-        await supabase.from('products').update({ image_url: primaryUrl, secondary_image_url: secondaryUrl }).eq('id', id);
+        await supabase.from('products').update({ image_url: primaryUrl, secondary_image_url: secondaryUrl }).eq('id', targetId);
       }
     } else {
-      const imagesMap = await fetchProductImagesMap([id]);
-      savedImgs = imagesMap.get(String(id)) || [];
+      const imagesMap = await fetchProductImagesMap([targetId]);
+      savedImgs = imagesMap.get(String(targetId)) || [];
     }
 
     const primaryImg = savedImgs.find(i => i.is_primary) || savedImgs[0];
@@ -1561,20 +1586,20 @@ export const toggleProductAvailability = async (req, res) => {
       return res.status(400).json({ message: 'isAvailable boolean is required.' });
     }
 
-    const { data: existing, error: fetchErr } = await supabase
-      .from('products')
-      .select('id, is_available, nutrition_facts')
-      .eq('id', id)
-      .maybeSingle();
+    const { data: existing, error: fetchErr } = await findProductByIdOrSlug(id);
 
-    if (fetchErr || !existing) {
+    if (fetchErr) {
+      console.error('toggleProductAvailability Lookup Error:', fetchErr);
+      return res.status(500).json({ message: fetchErr.message || 'Failed to look up product.', error: fetchErr.message });
+    }
+    if (!existing) {
       return res.status(404).json({ message: 'Product not found.' });
     }
 
-    const existingFacts = (typeof existing.nutrition_facts === 'object' && existing.nutrition_facts !== null)
+    const existingFacts = (!Array.isArray(existing.nutrition_facts) && typeof existing.nutrition_facts === 'object' && existing.nutrition_facts !== null)
       ? existing.nutrition_facts
       : {};
-    const existingAvail = (typeof existingFacts.availability === 'object' && existingFacts.availability !== null)
+    const existingAvail = (!Array.isArray(existingFacts.availability) && typeof existingFacts.availability === 'object' && existingFacts.availability !== null)
       ? existingFacts.availability
       : {};
 
@@ -1586,14 +1611,16 @@ export const toggleProductAvailability = async (req, res) => {
       },
     };
 
-    const { error: updateErr } = await safeUpdateProduct(id, {
+    const { error: updateErr } = await safeUpdateProduct(existing.id, {
       is_available: isAvailable,
+      in_stock: isAvailable,
       nutrition_facts: updatedFacts,
       updated_at: new Date(),
     });
 
     if (updateErr) {
-      return res.status(500).json({ message: 'Failed to update product availability.', error: updateErr.message });
+      console.error('toggleProductAvailability Update Error:', updateErr);
+      return res.status(500).json({ message: updateErr.message || 'Failed to update product availability.', error: updateErr.message });
     }
 
     return res.json({

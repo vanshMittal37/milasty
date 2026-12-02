@@ -5,6 +5,7 @@ import {
   Plus, RefreshCw, CheckCircle, TrendingUp, ChevronRight, MessageSquare, Ticket, AlertCircle, XCircle
 } from 'lucide-react';
 import api from '../../api/axios';
+import { useToast } from '../../context/ToastContext';
 
 // Same rules as GET /orders/admin/analytics: revenue = paid & not cancelled, or COD once delivered.
 // Days are Indian calendar days.
@@ -70,6 +71,7 @@ function buildDashboardFromOrders(orders) {
 }
 
 export default function AdminDashboardMain() {
+  const { toast } = useToast();
   const [stats, setStats] = useState(null);
   const [products, setProducts] = useState([]);
   const [reviews, setReviews] = useState([]);
@@ -118,18 +120,33 @@ export default function AdminDashboardMain() {
   };
 
   const handleQuickToggleAvailability = async (productId, nextAvailable) => {
+    if (!productId) return;
     setTogglingProductId(productId);
     setProducts((prev) =>
       prev.map((item) =>
-        (item._id || item.id) === productId
+        (item._id || item.id || item.slug) === productId
           ? { ...item, isAvailable: nextAvailable, is_available: nextAvailable, inStock: nextAvailable }
           : item
       )
     );
     try {
-      await api.patch(`/products/${productId}/availability`, { isAvailable: nextAvailable });
+      await api.patch(`/products/${encodeURIComponent(productId)}/availability`, { isAvailable: nextAvailable });
+      toast.success(`Product marked as ${nextAvailable ? 'Available' : 'Unavailable'}.`);
     } catch (err) {
+      if (err.response?.status === 404 || err.response?.status === 405) {
+        try {
+          await api.put(`/products/${encodeURIComponent(productId)}/availability`, { isAvailable: nextAvailable });
+          toast.success(`Product marked as ${nextAvailable ? 'Available' : 'Unavailable'}.`);
+          return;
+        } catch (fallbackErr) {
+          console.error('Quick availability toggle failed:', fallbackErr);
+          toast.error(fallbackErr.response?.data?.message || 'Failed to update product availability.');
+          fetchDashboardData();
+          return;
+        }
+      }
       console.error('Quick availability toggle failed:', err);
+      toast.error(err.response?.data?.message || 'Failed to update product availability.');
       fetchDashboardData();
     } finally {
       setTogglingProductId(null);
