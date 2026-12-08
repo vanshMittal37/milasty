@@ -215,30 +215,37 @@ export default function CartDrawer() {
         onTouchEnd={handleTouchEnd}
       >
         {/* ── PREMIUM HEADER ── */}
-        <div style={{
-          padding: '1.75rem 1.5rem 1.25rem',
-          borderBottom: '1px solid rgba(120, 75, 40, 0.14)',
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          background: 'rgba(251, 246, 237, 0.85)',
-          flexShrink: 0,
-        }}>
+        <div
+          className="cart-drawer-header"
+          style={{
+            padding: '1.75rem 1.5rem 1.25rem',
+            borderBottom: '1px solid rgba(120, 75, 40, 0.14)',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            background: 'rgba(251, 246, 237, 0.85)',
+            flexShrink: 0,
+          }}
+        >
           <div>
-            <h2 style={{
-              fontSize: '2.2rem', fontFamily: 'var(--font-serif, Georgia, serif)',
-              color: '#2A170F', fontWeight: '800', margin: 0, lineHeight: '1', letterSpacing: '-0.01em',
-            }}>
+            <h2
+              className="cart-drawer-title"
+              style={{
+                fontSize: '2.2rem', fontFamily: 'var(--font-serif, Georgia, serif)',
+                color: '#2A170F', fontWeight: '800', margin: 0, lineHeight: '1', letterSpacing: '-0.01em',
+              }}
+            >
               Your Cart
             </h2>
-            <div style={{ fontSize: '0.85rem', color: '#2F6B3A', fontWeight: '700', marginTop: '0.4rem' }}>
+            <div className="cart-drawer-count" style={{ fontSize: '0.85rem', color: '#2F6B3A', fontWeight: '700', marginTop: '0.4rem' }}>
               {totalItemCount} {totalItemCount === 1 ? 'item' : 'items'}
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem' }}>
-            <div style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', color: '#634B3B', fontSize: '0.95rem' }}>
+            <div className="cart-drawer-tagline" style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', color: '#634B3B', fontSize: '0.95rem' }}>
               Good Food Stays ♡
             </div>
             <button
+              className="cart-drawer-close"
               onClick={() => setIsCartOpen(false)}
               aria-label="Close Cart"
               style={{
@@ -254,11 +261,14 @@ export default function CartDrawer() {
         </div>
 
         {/* ── SCROLLABLE CONTENT ── */}
-        <div style={{
-          flexGrow: 1, overflowY: 'auto',
-          padding: '1.1rem 1.25rem',
-          display: 'flex', flexDirection: 'column', gap: '0.85rem',
-        }}>
+        <div
+          className="cart-drawer-body"
+          style={{
+            flexGrow: 1, minHeight: 0, overflowY: 'auto',
+            padding: '1.1rem 1.25rem',
+            display: 'flex', flexDirection: 'column', gap: '0.85rem',
+          }}
+        >
           {cartItems.length === 0 ? (
             /* ── EMPTY STATE ── */
             <div style={{
@@ -315,7 +325,7 @@ export default function CartDrawer() {
                     : `${unavailableCartItems.length} items in your cart are currently unavailable. Please remove them to proceed with checkout.`}
                 </div>
               )}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div className="cart-drawer-items" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {cartItems.map((item, idx) => {
                   const itemKey = item.cartItemId || item.key || item._id || item.id || `cart_item_${idx}`;
                   const unitPrice = item.unitPrice !== undefined ? item.unitPrice : (item.price || 0);
@@ -325,28 +335,40 @@ export default function CartDrawer() {
                       : (item.variantName === 'Standard Pack' ? 'Standard Pack' : null);
                   const itemAvailable = isCartItemAvailable(item);
                   return (
-                    <div key={itemKey} style={{
-                      display: 'flex', gap: '0.9rem', padding: '1rem',
-                      borderRadius: '18px',
-                      background: itemAvailable ? '#FFFFFF' : '#FFF8F8',
-                      border: itemAvailable ? '1px solid rgba(120, 75, 40, 0.14)' : '1px solid rgba(220, 38, 38, 0.35)',
-                      boxShadow: '0 4px 16px rgba(42, 23, 15, 0.05)',
-                      alignItems: 'flex-start',
-                      opacity: itemAvailable ? 1 : 0.85,
-                    }}>
+                    <div
+                      key={itemKey}
+                      className="cart-drawer-item"
+                      style={{
+                        display: 'flex', gap: '0.9rem', padding: '1rem',
+                        borderRadius: '18px',
+                        background: itemAvailable ? '#FFFFFF' : '#FFF8F8',
+                        border: itemAvailable ? '1px solid rgba(120, 75, 40, 0.14)' : '1px solid rgba(220, 38, 38, 0.35)',
+                        boxShadow: '0 4px 16px rgba(42, 23, 15, 0.05)',
+                        alignItems: 'flex-start',
+                        opacity: itemAvailable ? 1 : 0.85,
+                      }}
+                    >
                       {/* Item Image */}
-                      <img src={item.image} alt={item.title} style={{
-                        width: '76px', height: '76px', objectFit: 'cover',
-                        borderRadius: '12px', border: '1px solid rgba(120, 75, 40, 0.15)', flexShrink: 0,
-                      }} />
+                      <img
+                        className="cart-drawer-item-img"
+                        src={item.image}
+                        alt={item.title}
+                        style={{
+                          width: '76px', height: '76px', objectFit: 'cover',
+                          borderRadius: '12px', border: '1px solid rgba(120, 75, 40, 0.15)', flexShrink: 0,
+                        }}
+                      />
                       {/* Item Info */}
                       <div style={{ flexGrow: 1, minWidth: 0 }}>
-                        <h4 style={{
-                          fontSize: '0.92rem', fontWeight: '800',
-                          fontFamily: 'var(--font-serif, Georgia, serif)',
-                          color: '#2A170F', margin: '0 0 0.18rem', lineHeight: '1.3',
-                          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                        }}>{item.title}</h4>
+                        <h4
+                          className="cart-drawer-item-title"
+                          style={{
+                            fontSize: '0.92rem', fontWeight: '800',
+                            fontFamily: 'var(--font-serif, Georgia, serif)',
+                            color: '#2A170F', margin: '0 0 0.18rem', lineHeight: '1.3',
+                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                          }}
+                        >{item.title}</h4>
                         {!itemAvailable && (
                           <div style={{ display: 'inline-block', fontSize: '0.68rem', fontWeight: '800', backgroundColor: '#FEE2E2', color: '#991B1B', border: '1px solid #FCA5A5', padding: '0.12rem 0.45rem', borderRadius: '6px', marginBottom: '0.28rem' }}>
                             Temporarily Unavailable
@@ -359,35 +381,35 @@ export default function CartDrawer() {
                           </div>
                         )}
                         {displayVariant && (
-                          <div style={{ fontSize: '0.75rem', color: '#634B3B', marginBottom: '0.3rem', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            {displayVariant}
+                          <div className="cart-drawer-variant-row" style={{ fontSize: '0.75rem', color: '#634B3B', marginBottom: '0.3rem', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <span>{displayVariant}</span>
                             <VariantEditButton item={item} />
                           </div>
                         )}
-                        <div style={{ fontSize: '0.9rem', color: '#2A170F', fontWeight: '800', marginBottom: '0.5rem' }}>₹{unitPrice}</div>
+                        <div className="cart-drawer-unit-price" style={{ fontSize: '0.9rem', color: '#2A170F', fontWeight: '800', marginBottom: '0.5rem' }}>₹{unitPrice}</div>
                         {/* Controls Row */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <div style={{
+                        <div className="cart-drawer-controls-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <div className="cart-drawer-qty-box" style={{
                             display: 'inline-flex', alignItems: 'center',
                             border: '1px solid rgba(120, 75, 40, 0.2)', borderRadius: '8px',
                             backgroundColor: '#FBF6ED', overflow: 'hidden',
                           }}>
-                            <button onClick={() => updateQuantity(itemKey, item.quantity - 1)} aria-label="Decrease Quantity"
-                              style={{ padding: '0.3rem 0.55rem', background: 'none', border: 'none', color: '#2A170F', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+                            <button className="cart-drawer-qty-btn" onClick={() => updateQuantity(itemKey, item.quantity - 1)} aria-label="Decrease Quantity"
+                              style={{ padding: '0.3rem 0.55rem', background: 'none', border: 'none', color: '#2A170F', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                               <Minus size={12} />
                             </button>
                             <span style={{ padding: '0 0.45rem', fontSize: '0.86rem', fontWeight: '800', color: '#2A170F', minWidth: '18px', textAlign: 'center' }}>
                               {item.quantity}
                             </span>
-                            <button onClick={() => updateQuantity(itemKey, item.quantity + 1)} disabled={!itemAvailable} aria-label="Increase Quantity"
-                              style={{ padding: '0.3rem 0.55rem', background: 'none', border: 'none', color: !itemAvailable ? 'rgba(120, 75, 40, 0.3)' : '#2A170F', cursor: !itemAvailable ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center' }}>
+                            <button className="cart-drawer-qty-btn" onClick={() => updateQuantity(itemKey, item.quantity + 1)} disabled={!itemAvailable} aria-label="Increase Quantity"
+                              style={{ padding: '0.3rem 0.55rem', background: 'none', border: 'none', color: !itemAvailable ? 'rgba(120, 75, 40, 0.3)' : '#2A170F', cursor: !itemAvailable ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                               <Plus size={12} />
                             </button>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                            <div style={{ fontWeight: '800', color: '#2A170F', fontSize: '1.02rem' }}>₹{item.totalPrice}</div>
-                            <button onClick={() => handleRemoveItem(itemKey, item.title)} aria-label="Remove Item" title="Remove item"
-                              style={{ background: 'rgba(239, 83, 80, 0.08)', border: '1px solid rgba(239, 83, 80, 0.2)', color: '#d32f2f', padding: '0.28rem', cursor: 'pointer', display: 'flex', alignItems: 'center', borderRadius: '7px', transition: 'all 0.18s' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <div className="cart-drawer-line-price" style={{ fontWeight: '800', color: '#2A170F', fontSize: '1.02rem' }}>₹{item.totalPrice}</div>
+                            <button className="cart-drawer-remove-btn" onClick={() => handleRemoveItem(itemKey, item.title)} aria-label="Remove Item" title="Remove item"
+                              style={{ background: 'rgba(239, 83, 80, 0.08)', border: '1px solid rgba(239, 83, 80, 0.2)', color: '#d32f2f', padding: '0.28rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '7px', transition: 'all 0.18s' }}>
                               <Trash2 size={13} />
                             </button>
                           </div>
@@ -564,17 +586,20 @@ export default function CartDrawer() {
 
         {/* ── STICKY FOOTER SUMMARY ── */}
         {cartItems.length > 0 && (
-          <div style={{
-            borderTop: '1px solid rgba(120, 75, 40, 0.14)',
-            padding: '1.35rem 1.5rem',
-            backgroundColor: '#FBF6ED',
-            boxShadow: '0 -10px 30px rgba(42, 23, 15, 0.08)',
-            flexShrink: 0,
-          }}>
-            <FreeDeliveryProgress style={{ marginBottom: '0.9rem', background: isFreeDelivery ? 'rgba(47, 107, 58, 0.1)' : '#FFFFFF' }} />
+          <div
+            className="cart-drawer-footer"
+            style={{
+              borderTop: '1px solid rgba(120, 75, 40, 0.14)',
+              padding: '1.35rem 1.5rem',
+              backgroundColor: '#FBF6ED',
+              boxShadow: '0 -10px 30px rgba(42, 23, 15, 0.08)',
+              flexShrink: 0,
+            }}
+          >
+            <FreeDeliveryProgress className="cart-drawer-progress" style={{ marginBottom: '0.9rem', background: isFreeDelivery ? 'rgba(47, 107, 58, 0.1)' : '#FFFFFF' }} />
 
             {/* Summary rows */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '1.1rem', fontSize: '0.88rem' }}>
+            <div className="cart-drawer-summary" style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '1.1rem', fontSize: '0.88rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#634B3B' }}>
                 <span>Subtotal</span>
                 <span style={{ fontWeight: '800', color: '#2A170F' }}>₹{subtotal}</span>
@@ -595,7 +620,7 @@ export default function CartDrawer() {
                   </span>
                 )}
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: '900', fontSize: '1.25rem', color: '#2A170F', paddingTop: '0.65rem', marginTop: '0.15rem', borderTop: '1px solid rgba(120, 75, 40, 0.14)' }}>
+              <div className="cart-drawer-total-row" style={{ display: 'flex', justifyContent: 'space-between', fontWeight: '900', fontSize: '1.25rem', color: '#2A170F', paddingTop: '0.65rem', marginTop: '0.15rem', borderTop: '1px solid rgba(120, 75, 40, 0.14)' }}>
                 <span>Item Total</span>
                 <span>₹{eligibleSubtotal}</span>
               </div>
@@ -603,6 +628,7 @@ export default function CartDrawer() {
 
             {/* Proceed to Checkout CTA */}
             <button
+              className="cart-drawer-checkout-btn"
               disabled={hasUnavailableItems}
               onClick={() => {
                 if (cartItems.length === 0) {
@@ -634,13 +660,15 @@ export default function CartDrawer() {
               {!hasUnavailableItems && <ArrowRight size={16} />}
             </button>
 
-            <div style={{ textAlign: 'center', marginTop: '0.8rem', fontSize: '0.78rem', color: '#634B3B', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
-              <Lock size={13} color="#2F6B3A" />
-              <span>Secure checkout</span>
-            </div>
+            <div className="cart-drawer-meta">
+              <div className="cart-drawer-secure" style={{ textAlign: 'center', marginTop: '0.8rem', fontSize: '0.78rem', color: '#634B3B', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
+                <Lock size={13} color="#2F6B3A" />
+                <span>Secure checkout</span>
+              </div>
 
-            <div style={{ textAlign: 'center', marginTop: '0.5rem', fontSize: '0.78rem', fontStyle: 'italic', fontFamily: 'var(--font-serif)', color: '#806B59' }}>
-              Millets for a better tomorrow ♡
+              <div className="cart-drawer-bottom-quote" style={{ textAlign: 'center', marginTop: '0.5rem', fontSize: '0.78rem', fontStyle: 'italic', fontFamily: 'var(--font-serif)', color: '#806B59' }}>
+                Millets for a better tomorrow ♡
+              </div>
             </div>
           </div>
         )}

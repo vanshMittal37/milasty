@@ -384,18 +384,31 @@ export const verifySignupOtp = async (req, res) => {
 // The identifier only finds the account; the bcrypt password check is what authenticates.
 export const loginUser = async (req, res) => {
   try {
-    // `email` is still accepted from older clients
+    // `email` is still accepted from older clients / admin login
     const identifier = String(req.body.identifier ?? req.body.email ?? '').trim();
+    const loginMode = String(req.body.loginMode || '').trim().toLowerCase();
     const { password } = req.body;
 
     if (!identifier || !password) {
-      return res.status(400).json({ message: 'Please enter your email address or mobile number and your password' });
+      return res.status(400).json({
+        message: loginMode === 'mobile'
+          ? 'Please enter your mobile number and password'
+          : 'Please enter your email address or mobile number and your password',
+      });
     }
 
     const byEmail = identifier.includes('@');
+    if (loginMode === 'mobile' && byEmail) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit mobile number' });
+    }
+
     const mobile = byEmail ? null : normalizeIndianMobile(identifier);
     if (byEmail ? !isEmailAddress(identifier) : !mobile) {
-      return res.status(400).json({ message: 'Please enter a valid email address or 10-digit mobile number' });
+      return res.status(400).json({
+        message: loginMode === 'mobile'
+          ? 'Please enter a valid 10-digit mobile number'
+          : 'Please enter a valid email address or 10-digit mobile number',
+      });
     }
 
     const invalidMessage = byEmail ? 'Invalid email or password' : 'Invalid mobile number or password';
@@ -684,14 +697,24 @@ export const updateProfile = async (req, res) => {
     const { name, phone } = req.body;
 
     const updates = { updated_at: new Date() };
-    if (name) updates.name = name;
-    if (phone) updates.phone = phone;
+    if (name && String(name).trim()) updates.name = String(name).trim();
+    if (phone !== undefined && String(phone).trim() !== '') {
+      const normalizedPhone = normalizeIndianMobile(phone);
+      if (!normalizedPhone) {
+        return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number.' });
+      }
+      const existingOwners = await findUsersByMobile(normalizedPhone);
+      if (existingOwners.some((u) => u.id !== userId)) {
+        return res.status(400).json({ message: 'This mobile number is already linked to another account.' });
+      }
+      updates.phone = normalizedPhone;
+    }
 
     const { data: user, error } = await supabase
       .from('users')
       .update(updates)
       .eq('id', userId)
-      .select('id, name, email, phone, role, addresses')
+      .select('id, name, email, phone, role, addresses, notification_preferences')
       .single();
 
     if (error) throw error;
@@ -1088,10 +1111,193 @@ export const resetPassword = async (req, res) => {
       });
     }
 
-    res.json({ message: 'Password updated successfully. You can now log in with your new password.' });
+    res.json({
+      message: 'Password updated successfully. You can now log in with your new password.',
+      needsMobileLink: !dbUser.phone || !normalizeIndianMobile(dbUser.phone),
+    });
   } catch (error) {
     console.error('[RESET PASSWORD] Unhandled error:', error);
     res.status(500).json({ message: 'Error resetting password', error: error.message });
+  }
+};
+
+/**
+ * Verify email + password for an email-only customer account and send a WhatsApp OTP
+ * to link a verified 10-digit Indian mobile number.
+ * POST /api/auth/link-mobile/send-otp
+ */
+export const sendLinkMobileOtp = async (req, res) => {
+  try {
+    const cleanEmail = String(req.body.email || '').trim().toLowerCase();
+    const { password, phone: rawPhone } = req.body;
+
+    if (!cleanEmail || !isEmailAddress(cleanEmail)) {
+      return res.status(400).json({ message: 'Please enter a valid registered email address.' });
+    }
+    if (!password) {
+      return res.status(400).json({ message: 'Please enter your account password.' });
+    }
+    const phone = normalizeIndianMobile(rawPhone);
+    if (!phone) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number.' });
+    }
+
+    const throttleKey = `${req.ip}|link:${cleanEmail}`;
+    if (loginBlocked(throttleKey)) {
+      return res.status(429).json({ message: 'Too many attempts. Please wait 15 minutes and try again.' });
+    }
+
+    const { data: dbUser, error: userErr } = await supabase
+      .from('users')
+      .select('id, name, email, phone, password_hash, role')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+
+    if (userErr) throw userErr;
+
+    if (dbUser && !dbUser.password_hash) {
+      return res.status(400).json({
+        message: 'This account uses Google Sign-In. Please click Continue with Google and add your mobile number in Account Settings.',
+      });
+    }
+
+    const pwOk = dbUser?.password_hash ? await bcrypt.compare(password, dbUser.password_hash) : await bcrypt.compare(password, DUMMY_HASH) && false;
+    if (!dbUser || !pwOk) {
+      recordLoginFailure(throttleKey);
+      return res.status(401).json({ message: 'Invalid email address or password.' });
+    }
+
+    loginFailures.delete(throttleKey);
+
+    if (dbUser.phone && normalizeIndianMobile(dbUser.phone)) {
+      return res.status(400).json({
+        message: 'This account already has a registered mobile number. Please sign in using your mobile number.',
+      });
+    }
+
+    const existingOwners = await findUsersByMobile(phone);
+    if (existingOwners.some((u) => u.id !== dbUser.id)) {
+      return res.status(400).json({ message: 'This mobile number is already registered with another account.' });
+    }
+
+    const otpResult = await generateAndSendWhatsAppOtp({
+      phone,
+      purpose: 'signup',
+      ip: req.ip,
+    });
+
+    if (!otpResult.success) {
+      return res.status(400).json({ message: otpResult.error, resendCooldown: otpResult.resendCooldown });
+    }
+
+    return res.json({
+      success: true,
+      message: 'Verification code sent to your WhatsApp number.',
+      resendCooldown: otpResult.resendCooldown || 60,
+    });
+  } catch (error) {
+    console.error('[LINK MOBILE OTP] Error:', error);
+    return res.status(500).json({ message: 'Error sending verification code', error: error.message });
+  }
+};
+
+/**
+ * Verify WhatsApp OTP, link the verified 10-digit mobile number onto the email-only customer
+ * account (preserving email), and issue an authenticated JWT session.
+ * POST /api/auth/link-mobile/verify
+ */
+export const verifyLinkMobileOtp = async (req, res) => {
+  try {
+    const cleanEmail = String(req.body.email || '').trim().toLowerCase();
+    const { password, phone: rawPhone, otp } = req.body;
+
+    if (!cleanEmail || !isEmailAddress(cleanEmail) || !password) {
+      return res.status(400).json({ message: 'Email and password are required.' });
+    }
+    const phone = normalizeIndianMobile(rawPhone);
+    if (!phone) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number.' });
+    }
+    const cleanOtp = String(otp || '').trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ message: 'Please enter the 6-digit verification code.' });
+    }
+
+    const { data: dbUser, error: userErr } = await supabase
+      .from('users')
+      .select('*')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+
+    if (userErr) throw userErr;
+
+    const pwOk = dbUser?.password_hash ? await bcrypt.compare(password, dbUser.password_hash) : false;
+    if (!dbUser || !pwOk) {
+      return res.status(401).json({ message: 'Invalid email address or password.' });
+    }
+
+    if (dbUser.phone && normalizeIndianMobile(dbUser.phone)) {
+      return res.status(400).json({
+        message: 'This account already has a registered mobile number. Please sign in with it.',
+      });
+    }
+
+    const existingOwners = await findUsersByMobile(phone);
+    if (existingOwners.some((u) => u.id !== dbUser.id)) {
+      return res.status(400).json({ message: 'This mobile number is already registered with another account.' });
+    }
+
+    const verifyResult = await verifyWhatsAppOtp({
+      phone,
+      purpose: 'signup',
+      otp: cleanOtp,
+    });
+    if (!verifyResult.success) {
+      return res.status(400).json({
+        message: verifyResult.error,
+        remainingAttempts: verifyResult.remainingAttempts,
+      });
+    }
+
+    const { data: updatedUser, error: updateErr } = await supabase
+      .from('users')
+      .update({ phone, updated_at: new Date() })
+      .eq('id', dbUser.id)
+      .select('*')
+      .single();
+
+    if (updateErr || !updatedUser) {
+      return res.status(500).json({ message: `Could not link mobile number: ${updateErr?.message || 'database error'}` });
+    }
+
+    try {
+      await supabase.auth.admin.updateUserById(dbUser.id, {
+        user_metadata: { name: updatedUser.name, phone, role: updatedUser.role },
+      });
+    } catch {}
+
+    const token = jwt.sign({ id: updatedUser.id, role: updatedUser.role }, JWT_SECRET, { expiresIn: '30d' });
+    const displayEmail = (updatedUser.email && updatedUser.email.endsWith('@customer.milasty.com')) ? '' : updatedUser.email;
+
+    return res.json({
+      success: true,
+      message: 'Mobile number linked! You are now signed in.',
+      _id: updatedUser.id,
+      id: updatedUser.id,
+      name: updatedUser.name,
+      email: displayEmail,
+      phone: updatedUser.phone,
+      role: updatedUser.role,
+      addresses: updatedUser.addresses || [],
+      notification_preferences: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        ...(updatedUser.notification_preferences || {}),
+      },
+      token,
+    });
+  } catch (error) {
+    console.error('[LINK MOBILE VERIFY] Error:', error);
+    return res.status(500).json({ message: 'Error verifying mobile link', error: error.message });
   }
 };
 

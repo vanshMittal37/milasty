@@ -18,6 +18,7 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const [needsMobileLink, setNeedsMobileLink] = useState(false);
   const [isExpired, setIsExpired] = useState(false);
 
   // Extracted auth params from URL
@@ -131,11 +132,13 @@ export default function ResetPasswordPage() {
         await supabase.auth.signOut();
       } catch (e) {}
 
+      const missingMobile = Boolean(res.data?.needsMobileLink);
+      setNeedsMobileLink(missingMobile);
       setSuccess(true);
       toast.success(res.data?.message || 'Password updated successfully!');
 
       setTimeout(() => {
-        navigate('/login');
+        navigate(missingMobile ? '/link-mobile' : '/login');
       }, 3000);
     } catch (err) {
       const msg = err.response?.data?.message || 'Failed to update password. Link may be expired.';
@@ -250,12 +253,14 @@ export default function ResetPasswordPage() {
               Password Updated
             </h1>
             <p style={{ color: '#5A4438', fontSize: '0.88rem', lineHeight: '1.5', margin: 0, fontWeight: '500' }}>
-              Your password has been successfully updated. You can now log in with your new password.
+              {needsMobileLink
+                ? 'Your password has been updated. Since this account does not have a mobile number linked yet, please link your mobile number to sign in.'
+                : 'Your password has been successfully updated. You can now log in with your new password.'}
             </p>
           </div>
 
           <Link
-            to="/login"
+            to={needsMobileLink ? '/link-mobile' : '/login'}
             style={{
               width: '100%',
               height: '50px',
@@ -274,7 +279,7 @@ export default function ResetPasswordPage() {
               boxSizing: 'border-box',
             }}
           >
-            <span>Go to Login →</span>
+            <span>{needsMobileLink ? 'Link Mobile Number →' : 'Go to Login →'}</span>
           </Link>
         </div>
       </AuthLayout>

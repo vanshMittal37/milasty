@@ -26,6 +26,7 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [error, setError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
   const [remainingAttempts, setRemainingAttempts] = useState(null);
 
   // Countdown timer for resend
@@ -39,15 +40,8 @@ export default function RegisterPage() {
     return () => clearInterval(timer);
   }, [cooldown]);
 
-  // Password requirements checklist
-  const requirements = [
-    { label: 'At least 8 characters', pass: password.length >= 8 },
-    { label: 'One uppercase letter (A-Z)', pass: /[A-Z]/.test(password) },
-    { label: 'One lowercase letter (a-z)', pass: /[a-z]/.test(password) },
-    { label: 'One number (0-9)', pass: /\d/.test(password) },
-  ];
-
   const validateInputs = () => {
+    setPasswordError('');
     if (!name.trim()) {
       setError('Please enter your full name.');
       return false;
@@ -65,7 +59,9 @@ export default function RegisterPage() {
       }
     }
     if (password.length < 6) {
-      setError('Password must be at least 6 characters long.');
+      const pwMsg = 'Password must be at least 6 characters long.';
+      setPasswordError(pwMsg);
+      setError(pwMsg);
       return false;
     }
     return true;
@@ -205,7 +201,7 @@ export default function RegisterPage() {
 
         {/* Password (Only editable before OTP verification step) */}
         {!otpSent && (
-          <div>
+          <>
             <AuthInput
               label="PASSWORD *"
               type={showPassword ? 'text' : 'password'}
@@ -213,6 +209,7 @@ export default function RegisterPage() {
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
+                if (passwordError) setPasswordError('');
                 if (error) setError('');
               }}
               placeholder="Create a strong password"
@@ -239,51 +236,21 @@ export default function RegisterPage() {
                 </button>
               }
             />
-
-            {/* Password Requirements Checklist Box */}
-            <div
-              style={{
-                marginTop: '0.6rem',
-                padding: '0.65rem 0.85rem',
-                backgroundColor: '#F3EDE2',
-                borderRadius: '12px',
-                border: '1.5px solid #D8CCB8',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.35rem',
-              }}
-            >
-              {requirements.map((req, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.45rem',
-                    fontSize: '0.76rem',
-                    color: req.pass ? '#1F5A28' : '#5A4438',
-                    fontWeight: '700',
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '15px',
-                      height: '15px',
-                      borderRadius: '50%',
-                      backgroundColor: req.pass ? '#1F5A28' : '#C8BBA7',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <CheckCircle2 size={11} color={req.pass ? '#FFFFFF' : '#5A4438'} />
-                  </div>
-                  <span>{req.label}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+            {passwordError && (
+              <div
+                id="register-password-error"
+                role="alert"
+                style={{
+                  color: '#B42318',
+                  fontSize: '0.78rem',
+                  fontWeight: '700',
+                  marginTop: '-0.55rem',
+                }}
+              >
+                {passwordError}
+              </div>
+            )}
+          </>
         )}
 
         {/* Step 2: OTP Verification Card */}

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { supabase } from '../config/supabase.js';
 import { safeUpdateOrder } from '../utils/safeOrderUpdate.js';
 import { resolveRecipient } from '../utils/orderRecipient.js';
@@ -343,6 +344,8 @@ export async function fetchLiveShiprathRate({
   pkg = null,           // a package from calculatePackage(), when the caller already has one
   dimensions = null,    // admin test override { length, width, height } in cm
   declaredValue = 200,
+  filterPreferred = true,
+  allowEmpty = false,
 }) {
   const cleanPincode = String(pincode || '').trim();
   if (!cleanPincode || !/^\d{6}$/.test(cleanPincode)) {
@@ -402,44 +405,86 @@ export async function fetchLiveShiprathRate({
   // DIAGNOSTIC: Log exactly what Shiprath returned before any filtering
   console.log(`[SHIPRATH RATE DIAGNOSTIC] pincode=${cleanPincode} weight=${calculatedWeight}kg → Shiprath returned ${rawRates.length} carrier(s):`);
   rawRates.forEach((r, i) => {
-    console.log(`  [${i + 1}] service_name="${r.courier_name || r.carrier_name || r.service_name}" carrier_id="${r.carrier_id}" courier_id="${r.courier_id}" product_id="${r.product_id}" carrier_type="${r.carrier_type}" rate_price="${r.rate_price}" payment_mode="${r.payment_mode}" total_charge="${r.total_charge || r.total_charges || r.rate}" zone="${r.zone}"`);
+    console.log(`  [${i + 1}] service_name="${r.service_name || r.courier_name || r.carrier_name}" carrier_id="${r.carrier_id}" courier_id="${r.courier_id}" product_id="${r.product_id}" product_type_name="${r.product_type_name}" total_charges="${r.total_charges || r.total_charge || r.rate}" zone="${r.zone_name || r.zone}"`);
   });
 
   if (!rawRates || rawRates.length === 0) {
+    if (allowEmpty) {
+      return {
+        rateList: [],
+        allRates: [],
+        selectedRate: null,
+        shippingCharge: 0,
+        weight: calculatedWeight,
+        dimensions: { ...shipPkg.dimensions },
+        pincode: cleanPincode,
+        emptyReason: `No courier services available for pincode ${cleanPincode} from Shiprath.`,
+      };
+    }
     throw new Error(`No courier services available for pincode ${cleanPincode} from Shiprath.`);
   }
 
   const quotedAt = new Date().toISOString();
   const normalized = rawRates.map((r) => normalizeShiprathRate(r, quotedAt));
 
-  const formattedRates = normalized.filter((r) => {
-    const reason = rateInvalidReason(r);
-    if (reason) console.warn(`[SHIPRATH RATE DIAGNOSTIC] Skipping rate "${r.service_name}" — ${reason}`);
-    return !reason;
-  });
+  const formattedRates = normalized
+    .filter((r) => {
+      const reason = rateInvalidReason(r);
+      if (reason) console.warn(`[SHIPRATH RATE DIAGNOSTIC] Skipping rate "${r.service_name}" — ${reason}`);
+      return !reason;
+    })
+    .sort((a, b) => a.total_charges - b.total_charges);
 
   if (!formattedRates.length) {
+    if (allowEmpty) {
+      return {
+        rateList: [],
+        allRates: [],
+        selectedRate: null,
+        shippingCharge: 0,
+        weight: calculatedWeight,
+        dimensions: { ...shipPkg.dimensions },
+        pincode: cleanPincode,
+        emptyReason: `Shiprath returned ${rawRates.length} rate(s) for pincode ${cleanPincode}, but none had valid booking IDs and pricing.`,
+      };
+    }
     throw new Error(`Shiprath returned ${rawRates.length} rate(s) for pincode ${cleanPincode}, but none had the data needed to book a shipment.`);
   }
 
-  // MILASTY ships with ONE courier (Delhivery by default). Only that courier's rates are kept, so the
-  // checkout charge, the booked courier and the booking fallbacks are all that courier.
-  // Set SHIPRATH_COURIER=all on Railway to allow every courier again (cheapest wins).
-  const courierRates = filterToPreferredCourier(formattedRates);
-  if (!courierRates.length) {
-    console.warn(`[SHIPRATH RATE DIAGNOSTIC] No ${PREFERRED_COURIER} service for pincode ${cleanPincode} (available: ${formattedRates.map((r) => r.service_name).join(', ')})`);
-    throw new Error(`No ${PREFERRED_COURIER} service available for pincode ${cleanPincode}.`);
+  let courierRates;
+  if (filterPreferred) {
+    // MILASTY checkout ships with ONE preferred courier (Delhivery by default) unless SHIPRATH_COURIER=all.
+    courierRates = filterToPreferredCourier(formattedRates);
+    if (!courierRates.length) {
+      console.warn(`[SHIPRATH RATE DIAGNOSTIC] No ${PREFERRED_COURIER} service for pincode ${cleanPincode} (available: ${formattedRates.map((r) => r.service_name).join(', ')})`);
+      if (allowEmpty) {
+        return {
+          rateList: [],
+          allRates: formattedRates,
+          selectedRate: null,
+          shippingCharge: 0,
+          weight: calculatedWeight,
+          dimensions: { ...shipPkg.dimensions },
+          pincode: cleanPincode,
+          emptyReason: `No ${PREFERRED_COURIER} service available for pincode ${cleanPincode}.`,
+        };
+      }
+      throw new Error(`No ${PREFERRED_COURIER} service available for pincode ${cleanPincode}.`);
+    }
+  } else {
+    // Admin multi-courier mode: keep ALL valid couriers sorted by price ascending
+    courierRates = [...formattedRates];
   }
 
-  // Cheapest rate of the chosen courier first — this order is also the fallback order at booking time
+  // Cheapest rate first
   courierRates.sort((a, b) => a.total_charges - b.total_charges);
   const selectedRate = courierRates[0];
 
-  console.log(`[SHIPRATH RATE DIAGNOSTIC] After validation: ${formattedRates.length} valid carrier(s), ${courierRates.length} ${PREFERRED_COURIER}. Selected: "${selectedRate.service_name}" at ₹${selectedRate.total_charges}`);
+  console.log(`[SHIPRATH RATE DIAGNOSTIC] After validation: ${formattedRates.length} valid carrier(s)${filterPreferred ? `, ${courierRates.length} ${PREFERRED_COURIER}` : ' (all couriers)'}. Cheapest: "${selectedRate.service_name}" at ₹${selectedRate.total_charges}`);
 
   return {
     rateList: courierRates,
-    allRates: formattedRates, // every valid option Shiprath returned (all couriers) — admin diagnostics only
+    allRates: formattedRates, // every valid option Shiprath returned (all couriers), sorted by price
     selectedRate,
     shippingCharge: selectedRate.total_charges,
     weight: calculatedWeight,
@@ -465,18 +510,29 @@ export function filterToPreferredCourier(rates) {
  * returned them (as strings) — an empty courier_id stays "" and is never guessed or replaced.
  */
 export function normalizeShiprathRate(r, quotedAt = new Date().toISOString()) {
-  const totalCharges = Number(r.total_charge ?? r.total_charges ?? r.rate ?? r.freight_charge ?? NaN);
-  const asId = (v) => (v === null || v === undefined ? '' : String(v));
+  const totalCharges = Number(r.total_charges ?? r.total_charge ?? r.rate ?? r.freight_charge ?? NaN);
+  const asId = (v) => (v === null || v === undefined ? '' : String(v).trim());
+  const serviceName = r.service_name || r.courier_name || r.carrier_name || 'Standard Courier';
+  const productTypeName = r.product_type_name || r.product_name || r.service_type || null;
+  const serviceType = /\bair\b/i.test(`${productTypeName || ''} ${serviceName}`)
+    ? 'Air'
+    : (/\bsurface\b/i.test(`${productTypeName || ''} ${serviceName}`)
+      ? 'Surface'
+      : (productTypeName ? String(productTypeName).trim() : null));
+  const zoneName = r.zone_name || r.zone || r.courier_zone || null;
+
   return {
     carrier_id: asId(r.carrier_id),
     courier_id: asId(r.courier_id),
     product_id: asId(r.product_id),
-    service_name: r.courier_name || r.carrier_name || r.service_name || 'Standard Courier',
+    service_name: serviceName,
     service_provider: r.service_provider || r.carrier_name || r.courier_name || null,
-    product_type_name: r.product_type_name || r.product_name || r.service_type || null,
+    product_type_name: productTypeName,
+    service_type: serviceType,
     total_charges: totalCharges,
     total_charge: totalCharges,
-    zone: r.zone_name || r.zone || r.courier_zone || null,
+    zone_name: zoneName,
+    zone: zoneName,
     cod_commission: 0,
     estimated_delivery: r.estimated_delivery || r.etd || null,
     payment_mode_raw: r.payment_mode || null,
@@ -534,6 +590,141 @@ export function getShippingQuote(quoteId) {
     return null;
   }
   return q;
+}
+
+// ─── Admin Courier Rate Quotes & Booking Helpers ─────────────────────────────
+const adminRateQuotes = new Map();
+const activeBookings = new Set();
+
+function getAdminQuoteSecret() {
+  return String(
+    process.env.SHIPRATH_SECRET_KEY ||
+    process.env.JWT_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    'milasty-admin-rate-quote-fallback-secret'
+  ).trim();
+}
+
+export function buildPackageFingerprint(pkg) {
+  const w = Number(pkg?.weightKg ?? pkg?.totalWeightKg ?? 0);
+  const d = pkg?.dimensions || pkg || {};
+  return `${w.toFixed(3)}|${Number(d.length || 0).toFixed(2)}|${Number(d.width || 0).toFixed(2)}|${Number(d.height || 0).toFixed(2)}`;
+}
+
+function signAdminQuotePayload(baseToken, orderId, pincode, packageKey) {
+  return crypto
+    .createHmac('sha256', getAdminQuoteSecret())
+    .update(`${baseToken}|${String(orderId)}|${String(pincode)}|${String(packageKey)}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function saveAdminRateQuote(quote) {
+  const now = Date.now();
+  for (const [id, q] of adminRateQuotes) {
+    if (now - q.createdAt > QUOTE_TTL_MS) adminRateQuotes.delete(id);
+  }
+  const baseToken = `ar_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const sig = signAdminQuotePayload(baseToken, quote.orderId, quote.pincode, quote.packageKey);
+  const quoteId = `${baseToken}_${sig}`;
+  adminRateQuotes.set(quoteId, { ...quote, createdAt: now });
+  return quoteId;
+}
+
+export function getAdminRateQuote(quoteId) {
+  const q = quoteId ? adminRateQuotes.get(quoteId) : null;
+  if (!q) return null;
+  if (Date.now() - q.createdAt > QUOTE_TTL_MS) {
+    adminRateQuotes.delete(quoteId);
+    return null;
+  }
+  return q;
+}
+
+export function verifyAdminQuoteToken(quoteId, { orderId, pincode, packageKey }) {
+  const raw = String(quoteId || '').trim();
+  const parts = raw.split('_');
+  if (parts.length !== 4 || parts[0] !== 'ar') {
+    return { valid: false, reason: 'invalid_format' };
+  }
+  const [, tsBase36, nonce, providedSig] = parts;
+  const createdAt = parseInt(tsBase36, 36);
+  if (!Number.isFinite(createdAt) || !nonce || !providedSig) {
+    return { valid: false, reason: 'invalid_format' };
+  }
+  const baseToken = `ar_${tsBase36}_${nonce}`;
+  const expectedSig = signAdminQuotePayload(baseToken, orderId, pincode, packageKey);
+  if (providedSig.length !== expectedSig.length) {
+    return { valid: false, reason: 'invalid_signature' };
+  }
+  const sigMatch = crypto.timingSafeEqual(Buffer.from(providedSig), Buffer.from(expectedSig));
+  if (!sigMatch) {
+    return { valid: false, reason: 'invalid_signature' };
+  }
+  if (Date.now() - createdAt > QUOTE_TTL_MS) {
+    return { valid: false, reason: 'expired' };
+  }
+  return { valid: true, createdAt };
+}
+
+export function isEndpointNotFoundFallbackSafe(httpStatus, resData) {
+  if (resData && (
+    resData.shipment_id ||
+    resData.data?.shipment_id ||
+    resData.awb ||
+    resData.awb_number ||
+    resData.data?.awb ||
+    resData.data?.awb_number ||
+    resData.status === true ||
+    /^(true|success|1)$/i.test(String(resData.status || ''))
+  )) {
+    return false;
+  }
+  const msg = String(resData?.message || '').toLowerCase();
+  if (/partial|already\s*exist|duplicate|created/.test(msg)) {
+    return false;
+  }
+  if (/(pric|rate|pincode|hub|address|warehouse|courier|carrier|order|item|product|wallet|weight)/.test(msg)) {
+    return false;
+  }
+  if (httpStatus === 404) {
+    return true;
+  }
+  return /(?:route|endpoint|url|api|method|path)\s+not\s+found|cannot\s+post/i.test(msg);
+}
+
+export function classifyShiprathError(message, resData = null) {
+  const msg = String(message || '').trim();
+  const partialShipmentId = resData?.shipment_id || resData?.data?.shipment_id || null;
+  const partialAwb = resData?.awb_number || resData?.awb || resData?.data?.awb_number || resData?.data?.awb || null;
+  const isPartialOrRemoteExists = Boolean(
+    partialShipmentId ||
+    partialAwb ||
+    /partial|already\s*exist|duplicate|order\s*(?:id|number)?\s*already|shipment\s*already|already\s*created|created\s*without/i.test(msg)
+  );
+
+  if (isPartialOrRemoteExists) {
+    return {
+      category: 'PARTIAL_OR_EXISTING',
+      uncertain: true,
+      partialShipment: Boolean(partialShipmentId || partialAwb || /partial/i.test(msg)),
+      partialShipmentId,
+      partialAwb,
+    };
+  }
+  if (/wallet|insufficient\s*balance|low\s*balance|recharge/i.test(msg)) {
+    return { category: 'INSUFFICIENT_WALLET', uncertain: false, partialShipment: false };
+  }
+  if (/non.?service|not\s*service|pincode.*not|serviceab/i.test(msg)) {
+    return { category: 'NON_SERVICEABLE', uncertain: false, partialShipment: false };
+  }
+  if (/no\s*pric|pricing\s*(?:not\s*)?found|rate\s*not\s*found/i.test(msg)) {
+    return { category: 'NO_PRICING', uncertain: false, partialShipment: false };
+  }
+  if (/weight/i.test(msg)) {
+    return { category: 'WEIGHT_LIMIT', uncertain: false, partialShipment: false };
+  }
+  return { category: 'BOOKING_REJECTED', uncertain: false, partialShipment: false };
 }
 
 /**
@@ -752,18 +943,19 @@ export const adminTestRate = async (req, res) => {
  * @param {Object} [options.packageOverride] - admin manual box { weightKg, length, width, height }
  * @returns {Object}      - { awb, shipment_id, courier_name, tracking_url, raw }
  */
-export const bookShiprathShipment = async (order, { packageOverride = null } = {}) => {
+export const bookShiprathShipment = async (order, { packageOverride = null, selectedRate = null, disableAutoFallback = false } = {}) => {
   try {
     if (!order) return null;
 
-    // Idempotency Check: Don't re-book if AWB already exists for this order
-    if (order.awb_number || order.awb) {
-      console.log('[SHIPRATH BOOK] Shipment already booked for order:', order.order_number || order.id, 'AWB:', order.awb_number || order.awb);
+    // Idempotency Check: Don't re-book if AWB or active booked shipment already exists for this order
+    const currShipStatus = String(order.shipment_status || '').toLowerCase();
+    if (order.awb_number || order.awb || (order.shipment_id && currShipStatus !== 'failed') || currShipStatus === 'booked') {
+      console.log('[SHIPRATH BOOK] Shipment already booked for order:', order.order_number || order.id, 'AWB:', order.awb_number || order.awb || order.shipment_id);
       if (order.id) await safeUpdateOrder(order.id, { shipment_status: 'booked' });
       return {
         success: true,
         alreadyBooked: true,
-        awb: order.awb_number || order.awb,
+        awb: order.awb_number || order.awb || null,
         shipment_id: order.shipment_id || null,
         courier_name: order.courier_name || 'Shiprath',
       };
@@ -939,53 +1131,67 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
 
     let candidateRates = [];
     let rateSource;
+    const explicitRate = selectedRate ? normalizeShiprathRate(selectedRate) : null;
 
-    if (storedRate) {
-      const selected = storedOptions.find((r) => isSameRate(r, storedRate)) || storedRate;
-      candidateRates = [selected, ...storedOptions.filter((r) => !isSameRate(r, storedRate))];
-      rateSource = storedOptions.length > 0
-        ? 'stored checkout quote (selected rate + same-response fallbacks)'
-        : 'stored selected rate (no saved fallback list)';
-    } else {
-      // Legacy order placed before quotes were stored — fetch live rates once
-      rateSource = 'live rates (legacy order without a stored quote)';
-      try {
-        const rateResult = await fetchLiveShiprathRate({
-          pincode: destinationPincode,
-          pkg,
-          declaredValue,
-        });
-        candidateRates = rateResult.rateList || [];
-      } catch (rateErr) {
-        console.error(`[SHIPRATH BOOK] ${order.order_number} → Rate fetch failed:`, rateErr.message);
-        const errMsg = `Rate fetch failed: ${rateErr.message}`;
+    if (explicitRate) {
+      const invalidReason = rateInvalidReason(explicitRate);
+      if (invalidReason) {
+        const errMsg = `Selected courier rate is invalid: ${invalidReason}. Refresh courier rates and select a valid service.`;
         await markFailed(errMsg);
-        return { error: errMsg, rawError: rateErr.message };
+        return { error: errMsg, rawError: errMsg, errorCategory: 'INVALID_RATE' };
       }
-    }
+      // Admin explicitly chose a courier service — send exact IDs from this single entry; never mix or override.
+      candidateRates = [explicitRate];
+      rateSource = `admin-selected courier ("${explicitRate.service_name}")`;
+    } else {
+      if (storedRate) {
+        const selected = storedOptions.find((r) => isSameRate(r, storedRate)) || storedRate;
+        candidateRates = disableAutoFallback
+          ? [selected]
+          : [selected, ...storedOptions.filter((r) => !isSameRate(r, storedRate))];
+        rateSource = storedOptions.length > 0 && !disableAutoFallback
+          ? 'stored checkout quote (selected rate + same-response fallbacks)'
+          : 'stored selected rate (no fallback)';
+      } else {
+        // Legacy order placed before quotes were stored — fetch live rates once
+        rateSource = 'live rates (legacy order without a stored quote)';
+        try {
+          const rateResult = await fetchLiveShiprathRate({
+            pincode: destinationPincode,
+            pkg,
+            declaredValue,
+          });
+          candidateRates = rateResult.rateList || [];
+        } catch (rateErr) {
+          console.error(`[SHIPRATH BOOK] ${order.order_number} → Rate fetch failed:`, rateErr.message);
+          const errMsg = `Rate fetch failed: ${rateErr.message}`;
+          await markFailed(errMsg);
+          return { error: errMsg, rawError: rateErr.message, errorCategory: 'RATE_FETCH_FAILED' };
+        }
+      }
 
-    // Only the chosen courier (Delhivery) is ever booked. Orders quoted before this rule may have
-    // saved another courier — for those, fetch live rates of the chosen courier instead.
-    const preferredCandidates = filterToPreferredCourier(candidateRates);
-    if (preferredCandidates.length) {
-      candidateRates = preferredCandidates;
-    } else if (candidateRates.length) {
-      rateSource = `live ${PREFERRED_COURIER} rates (saved checkout quote had no ${PREFERRED_COURIER} option)`;
-      try {
-        const rateResult = await fetchLiveShiprathRate({ pincode: destinationPincode, pkg, declaredValue });
-        candidateRates = rateResult.rateList || [];
-      } catch (rateErr) {
-        const errMsg = `No ${PREFERRED_COURIER} service for this order: ${rateErr.message}`;
-        console.error(`[SHIPRATH BOOK] ${order.order_number} → ${errMsg}`);
-        await markFailed(errMsg);
-        return { error: errMsg, rawError: rateErr.message };
+      // Only restrict to checkout preferred courier when no explicit admin selection was made
+      const preferredCandidates = filterToPreferredCourier(candidateRates);
+      if (preferredCandidates.length) {
+        candidateRates = preferredCandidates;
+      } else if (candidateRates.length) {
+        rateSource = `live ${PREFERRED_COURIER} rates (saved checkout quote had no ${PREFERRED_COURIER} option)`;
+        try {
+          const rateResult = await fetchLiveShiprathRate({ pincode: destinationPincode, pkg, declaredValue });
+          candidateRates = rateResult.rateList || [];
+        } catch (rateErr) {
+          const errMsg = `No ${PREFERRED_COURIER} service for this order: ${rateErr.message}`;
+          console.error(`[SHIPRATH BOOK] ${order.order_number} → ${errMsg}`);
+          await markFailed(errMsg);
+          return { error: errMsg, rawError: rateErr.message, errorCategory: 'NO_PREFERRED_COURIER' };
+        }
       }
     }
 
     if (!candidateRates.length) {
       const errMsg = 'No courier services available for this package destination from Shiprath.';
       await markFailed(errMsg);
-      return { error: errMsg };
+      return { error: errMsg, errorCategory: 'NO_COURIERS' };
     }
 
     console.log(`\n[SHIPRATH BOOK] ${order.order_number} → ${candidateRates.length} candidate(s) from ${rateSource}`);
@@ -1103,19 +1309,30 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
         signal: AbortSignal.timeout(45000),
       });
       const text = await res.text();
+      let parsed;
       try {
-        return JSON.parse(text);
+        parsed = JSON.parse(text);
       } catch {
         const err = new Error(`Non-JSON response from Shiprath (HTTP ${res.status}): ${text.slice(0, 200)}`);
         err.uncertain = true;
         throw err;
       }
+      if (res.status >= 500 || res.status === 408 || res.status === 429) {
+        const err = new Error(`Ambiguous Shiprath HTTP ${res.status} response: ${parsed?.message || text.slice(0, 200)}`);
+        err.uncertain = true;
+        throw err;
+      }
+      return { data: parsed, httpStatus: res.status };
     };
 
     let bookData = null;
     let bookedRate = null;
     let lastRawError = null;
     let uncertain = false;
+    let partialShipment = false;
+    let partialShipmentId = null;
+    let partialAwb = null;
+    let errorCategory = 'BOOKING_REJECTED';
     const courierFailuresLog = [];
     const attempts = Array.isArray(order.shipment_attempts) ? [...order.shipment_attempts] : [];
 
@@ -1124,6 +1341,9 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
       const attempt = {
         at: new Date().toISOString(),
         service_name: courierLabel,
+        service_provider: candidateRate.service_provider || null,
+        product_type_name: candidateRate.product_type_name || candidateRate.service_type || null,
+        zone_name: candidateRate.zone_name || candidateRate.zone || null,
         carrier_id: candidateRate.carrier_id,
         courier_id: candidateRate.courier_id ?? '',
         product_id: candidateRate.product_id,
@@ -1135,6 +1355,7 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
         volumetric_weight_kg: volumetricWeightKg,
         applicable_weight_kg: applicableWeightKg,
         manual_package: Boolean(pkg.manual),
+        admin_selected: Boolean(explicitRate),
       };
       console.log(`[SHIPRATH BOOK] ${order.order_number} → Attempting "${courierLabel}"`);
 
@@ -1147,6 +1368,7 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
           `Carrier ID: ${bookingPayload.carrier_id}`,
           `Carrier Type: ${bookingPayload.carrier_type}`,
           `Courier ID: "${bookingPayload.courier_id}"`,
+          `Product ID: ${bookingPayload.product_id}`,
           `Weight: ${bookingPayload.weight} kg (total ${bookingPayload.total_weight}, volumetric ${bookingPayload.volumetric_weight})`,
           `Length: ${bookingPayload.length}`,
           `Width: ${bookingPayload.width}`,
@@ -1157,11 +1379,13 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
           // Credentials travel only in headers, never in the payload. Contact details are masked.
           console.log(`[SHIPRATH PAYLOAD] ${order.order_number} → POST /shipment/new_shipment_create`, JSON.stringify(sanitizeBookingPayload(bookingPayload)));
         }
-        let resData = await postBooking('/shipment/new_shipment_create', bookingPayload);
+        let { data: resData, httpStatus } = await postBooking('/shipment/new_shipment_create', bookingPayload);
 
-        // Fallback URL if endpoint differs
-        if (!resData.status && String(resData.message || '').toLowerCase().includes('not found')) {
-          resData = await postBooking('/shipment/create_shipment', bookingPayload);
+        // Fallback URL ONLY when /shipment/new_shipment_create explicitly returns HTTP 404 or missing-route error
+        // Never attempt fallback after timeout, 5xx, partial creation, or domain/pricing errors.
+        if (isEndpointNotFoundFallbackSafe(httpStatus, resData)) {
+          console.warn(`[SHIPRATH BOOK] ${order.order_number} → Primary endpoint returned HTTP ${httpStatus} (route missing); retrying legacy alias /shipment/create_shipment`);
+          ({ data: resData, httpStatus } = await postBooking('/shipment/create_shipment', bookingPayload));
         }
 
         // Shiprath answers status: "unsuccess" (a truthy string), so truthiness alone is not success
@@ -1183,20 +1407,39 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
         }
 
         lastRawError = resData.message || 'Carrier booking error';
+        const classified = classifyShiprathError(lastRawError, resData);
+        errorCategory = classified.category;
+        attempt.error_category = classified.category;
+
+        if (classified.uncertain) {
+          uncertain = true;
+          partialShipment = classified.partialShipment;
+          partialShipmentId = classified.partialShipmentId;
+          partialAwb = classified.partialAwb;
+          attempt.uncertain = true;
+          courierFailuresLog.push(`${courierLabel}: ${lastRawError} (possible partial/existing shipment — stopped)`);
+          console.warn(`[SHIPRATH BOOK] ${order.order_number} → Possible partial or remote-existing shipment detected; stopping booking attempts.`);
+          break;
+        }
+
         courierFailuresLog.push(`${courierLabel}: ${lastRawError}`);
 
-        // Merchant's Shiprath wallet is short — every other courier would fail the same way
-        if (/wallet/i.test(lastRawError)) {
-          console.warn(`[SHIPRATH BOOK] ${order.order_number} → Shiprath wallet balance too low; fallback stopped. Recharge the Shiprath wallet, then use Retry Shipment.`);
+        // Do not auto-book another courier if admin explicitly selected a service OR if wallet balance is short
+        if (explicitRate || disableAutoFallback || /wallet/i.test(lastRawError)) {
+          if (/wallet/i.test(lastRawError)) {
+            console.warn(`[SHIPRATH BOOK] ${order.order_number} → Shiprath wallet balance too low; stopped.`);
+          }
           break;
         }
       } catch (cErr) {
         // Network error / timeout / unreadable response: Shiprath MAY have created the shipment.
         // Trying another courier now could create a duplicate, so stop and flag for manual check.
         uncertain = true;
+        errorCategory = 'UNCERTAIN_NETWORK';
         lastRawError = `Booking response uncertain for "${courierLabel}": ${cErr.message}`;
         attempt.ok = false;
         attempt.uncertain = true;
+        attempt.error_category = errorCategory;
         attempt.message = cErr.message;
         attempts.push(attempt);
         courierFailuresLog.push(`${courierLabel}: ${cErr.message} (uncertain — fallback stopped)`);
@@ -1206,29 +1449,73 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
     }
 
     if (!bookData) {
+      const refDetails = [
+        partialShipmentId ? `Ref Shipment ID: ${partialShipmentId}` : null,
+        partialAwb ? `Ref AWB: ${partialAwb}` : null,
+      ].filter(Boolean).join(', ');
       const realError = uncertain
-        ? `UNCERTAIN — check the Shiprath panel for order ${order.order_number} before retrying. ${lastRawError}`
+        ? `UNCERTAIN — check the Shiprath panel for order ${order.order_number} before retrying. ${lastRawError}${refDetails ? ` (${refDetails})` : ''}`
         : (lastRawError || 'All couriers rejected this shipment');
       console.error(`[SHIPRATH BOOK] ${order.order_number} → ❌ Booking failed after ${attempts.length} total attempt(s):`, courierFailuresLog);
 
-      await markFailed([realError, ...courierFailuresLog].join(' | ').slice(0, 1000), { shipment_attempts: attempts });
+      await markFailed([realError, ...courierFailuresLog].join(' | ').slice(0, 1000), {
+        shipment_attempts: attempts,
+        ...(uncertain ? {
+          shipment_booking_response: {
+            ...(typeof order.shipment_booking_response === 'object' && order.shipment_booking_response !== null ? order.shipment_booking_response : {}),
+            last_uncertain_attempt: {
+              at: new Date().toISOString(),
+              error: realError,
+              category: errorCategory,
+              partial_shipment: partialShipment,
+              partial_shipment_id: partialShipmentId,
+              partial_awb: partialAwb,
+            },
+          },
+        } : {}),
+      });
 
       return {
         error: realError,
         rawError: realError,
         courierFailures: courierFailuresLog,
         uncertain,
+        partialShipment,
+        partialShipmentId,
+        partialAwb,
+        errorCategory,
       };
     }
 
     const awb = bookData.awb_number || bookData.awb || bookData.data?.awb_number || bookData.data?.awb || null;
     const shipmentId = bookData.shipment_id || bookData.data?.shipment_id || null;
     const courierName = bookedRate?.service_name || 'Shiprath Partner';
-    const trackingUrl = awb ? `https://backend.shiprath.com/tracking/${awb}` : null;
-    const isFallback = storedRate ? !isSameRate(bookedRate, storedRate) : false;
+    const courierProvider = bookedRate?.service_provider || bookedRate?.raw?.service_provider || null;
+    const labelUrl = bookData.label || bookData.label_url || bookData.data?.label || bookData.data?.label_url || null;
+    const rawActualCharge =
+      bookData.total_charge ??
+      bookData.total_charges ??
+      bookData.data?.total_charge ??
+      bookData.data?.total_charges ??
+      bookData.shipping_charge ??
+      bookData.amount_deducted ??
+      null;
+    const actualBookingCharge = (
+      rawActualCharge !== null &&
+      rawActualCharge !== '' &&
+      Number.isFinite(Number(rawActualCharge)) &&
+      Number(rawActualCharge) > 0
+    )
+      ? Number(rawActualCharge)
+      : null;
 
-    if (isFallback) {
-      console.warn(`[SHIPRATH BOOK] ${order.order_number} → Booked with FALLBACK "${courierName}" ₹${bookedRate.total_charges} (customer paid ₹${order.delivery_fee}; MILASTY absorbs the difference)`);
+    const trackingUrl = awb ? `https://backend.shiprath.com/tracking/${awb}` : null;
+    const isCheckoutDiff = storedRate ? !isSameRate(bookedRate, storedRate) : false;
+    const isFallback = isCheckoutDiff && !explicitRate;
+    const selectionMode = explicitRate ? 'admin_selected' : (isFallback ? 'auto_fallback' : 'checkout_quoted');
+
+    if (isCheckoutDiff) {
+      console.warn(`[SHIPRATH BOOK] ${order.order_number} → Booked with "${courierName}" (${selectionMode}) ₹${actualBookingCharge ?? bookedRate.total_charges} (customer paid ₹${order.delivery_fee}; customer order total untouched)`);
     }
     if (!awb) {
       console.warn(`[SHIPRATH BOOK] ${order.order_number} → Shiprath reported success but returned no AWB. Shipment ID: ${shipmentId}`);
@@ -1236,6 +1523,7 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
 
     // ── Persist shipment details — only after a successful booking ───────────
     if (order.id) {
+      const bookedAtIso = new Date().toISOString();
       const { error: dbErr, skipped } = await safeUpdateOrder(order.id, {
         awb_number: awb,
         awb,
@@ -1248,14 +1536,35 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
         shipment_status: 'booked',
         ...packageFields,
         shipment_error: null,
-        shipment_booked_at: new Date().toISOString(),
-        shipment_last_attempt_at: new Date().toISOString(),
+        shipment_booked_at: bookedAtIso,
+        shipment_last_attempt_at: bookedAtIso,
         booked_carrier_id: bookedRate.carrier_id,
         booked_courier_id: bookedRate.courier_id ?? '',
         booked_product_id: bookedRate.product_id,
         booked_service_name: courierName,
-        booked_shipping_charge: bookedRate.total_charges,
-        shipment_booking_response: bookData,
+        booked_service_provider: courierProvider,
+        booked_zone_name: bookedRate.zone_name || bookedRate.zone || null,
+        booked_product_type_name: bookedRate.product_type_name || bookedRate.service_type || null,
+        quoted_shipping_charge: bookedRate.total_charges,
+        actual_booking_charge: actualBookingCharge,
+        booked_shipping_charge: actualBookingCharge ?? bookedRate.total_charges,
+        ...(labelUrl ? {
+          shipping_label_url: labelUrl,
+          shipping_label_status: 'generated',
+          shipping_label_generated_at: bookedAtIso,
+        } : {}),
+        shipment_booking_response: {
+          ...(typeof bookData === 'object' && bookData !== null ? bookData : { raw: bookData }),
+          _milasty_meta: {
+            selection_mode: selectionMode,
+            selected_provider: courierProvider,
+            service_name: courierName,
+            product_type_name: bookedRate.product_type_name || bookedRate.service_type || null,
+            zone_name: bookedRate.zone_name || bookedRate.zone || null,
+            quoted_shipping_charge: bookedRate.total_charges,
+            actual_booking_charge: actualBookingCharge,
+          },
+        },
         shipment_attempts: attempts,
       });
       if (dbErr) {
@@ -1271,6 +1580,11 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
       awb,
       shipment_id: shipmentId,
       courier_name: courierName,
+      service_provider: courierProvider,
+      product_type_name: bookedRate.product_type_name || bookedRate.service_type || null,
+      zone_name: bookedRate.zone_name || bookedRate.zone || null,
+      shipping_label_url: labelUrl,
+      shipping_label_status: labelUrl ? 'generated' : 'not_generated',
       tracking_url: trackingUrl,
       order_status: 'shipped',
       orderStatus: 'Shipped',
@@ -1278,6 +1592,10 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
       carrier_id: bookedRate.carrier_id,
       courier_id: bookedRate.courier_id ?? '',
       product_id: bookedRate.product_id,
+      quoted_shipping_charge: bookedRate.total_charges,
+      actual_booking_charge: actualBookingCharge,
+      booked_shipping_charge: actualBookingCharge ?? bookedRate.total_charges,
+      selection_mode: selectionMode,
       fallbackUsed: isFallback,
       raw: bookData,
     };
@@ -1298,23 +1616,52 @@ export const bookShiprathShipment = async (order, { packageOverride = null } = {
  * @param {string} orderId
  * @param {Array<string|null>} fromStatuses  statuses the claim is allowed from (null = no status)
  */
-export async function claimOrderForBooking(orderId, fromStatuses) {
+export async function claimOrderForBooking(orderId, fromStatuses, { expectedLastAttemptAt = null } = {}) {
   const filter = fromStatuses
     .map((s) => (s === null ? 'shipment_status.is.null' : `shipment_status.eq.${s}`))
     .join(',');
 
-  const { data, error } = await supabase
-    .from('orders')
-    .update({ shipment_status: 'creating' })
-    .eq('id', orderId)
-    .neq('order_status', 'cancelled')
-    .or(filter)
-    .select('id');
+  const nowIso = new Date().toISOString();
+  const runClaim = (updateObj) => {
+    let q = supabase
+      .from('orders')
+      .update(updateObj)
+      .eq('id', orderId)
+      .neq('order_status', 'cancelled')
+      .neq('order_status', 'delivered')
+      .neq('order_status', 'completed')
+      .is('awb_number', null)
+      .is('awb', null)
+      .is('shipment_id', null)
+      .or(filter);
+    if (expectedLastAttemptAt) {
+      q = q.eq('shipment_last_attempt_at', expectedLastAttemptAt);
+    }
+    return q.select('id');
+  };
+
+  let { data, error } = await runClaim({
+    shipment_status: 'creating',
+    shipment_last_attempt_at: nowIso,
+  });
+
+  // Fallback gracefully if shipment_last_attempt_at column hasn't been migrated yet (migration 15)
+  if (error && /shipment_last_attempt_at/i.test(String(error.message || error.details || ''))) {
+    ({ data, error } = await supabase
+      .from('orders')
+      .update({ shipment_status: 'creating' })
+      .eq('id', orderId)
+      .neq('order_status', 'cancelled')
+      .neq('order_status', 'delivered')
+      .neq('order_status', 'completed')
+      .is('awb_number', null)
+      .is('awb', null)
+      .is('shipment_id', null)
+      .or(filter)
+      .select('id'));
+  }
 
   if (error) return { claimed: false, error };
-  if (data && data.length > 0) {
-    await safeUpdateOrder(orderId, { shipment_last_attempt_at: new Date().toISOString() });
-  }
   return { claimed: Boolean(data && data.length > 0), error: null };
 }
 
@@ -1371,15 +1718,22 @@ export const getShipmentPreview = async (req, res) => {
         payment_method: order.payment_method,
         payment_status: order.payment_status,
         selected_service_name: order.selected_service_name || null,
+        selected_carrier_id: order.selected_carrier_id ?? null,
+        selected_courier_id: order.selected_courier_id ?? null,
+        selected_product_id: order.selected_product_id ?? null,
+        selected_delivery_fee: order.selected_delivery_fee ?? null,
         shipment_status: order.shipment_status || 'not_created',
         shipment_error: order.shipment_error || null,
         awb_number: order.awb_number || order.awb || null,
+        shipment_id: order.shipment_id || null,
         items: items.map((i) => ({ title: i.product_title || i.title, variant: i.variant_name, quantity: i.quantity })),
       },
       package: pkg ? { weightKg: pkg.totalWeightKg, ...pkg.dimensions } : null,
       packageError,
       blockedReason: shipmentBlockReason(order)
-        || (order.awb_number || order.awb || shipStatus === 'booked' ? 'A shipment already exists for this order.' : null),
+        || (order.awb_number || order.awb || (order.shipment_id && shipStatus !== 'failed') || shipStatus === 'booked'
+          ? 'A shipment already exists for this order.'
+          : null),
       inProgress: shipStatus === 'creating',
       uncertainPreviousAttempt: shipStatus === 'failed' && /^UNCERTAIN/i.test(order.shipment_error || ''),
     });
@@ -1389,13 +1743,297 @@ export const getShipmentPreview = async (req, res) => {
 };
 
 /**
+ * POST /api/orders/admin/:id/courier-rates (and /api/shiprat/order/:id/courier-rates)
+ * Admin-only rate calculator for the Create Shiprath Shipment modal.
+ * Fetches ALL valid courier services dynamically using actual order pincode and parcel details,
+ * sorted by price ascending without filtering down to checkout courier.
+ */
+export const getAdminOrderCourierRates = async (req, res) => {
+  try {
+    const orderId = req.params.id || req.body?.orderId;
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'Order ID is required.' });
+    }
+
+    const isUuid = /^[0-9a-fA-F-]{36}$/.test(orderId);
+    let query = supabase.from('orders').select('*, order_items(*)');
+    query = isUuid ? query.eq('id', orderId) : query.eq('order_number', orderId);
+    const { data: order, error } = await query.maybeSingle();
+
+    if (error || !order) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    const blocked = shipmentBlockReason(order);
+    if (blocked) {
+      return res.status(400).json({ success: false, message: blocked });
+    }
+
+    const rawPkg = req.body?.package || (
+      req.body?.weightKg !== undefined
+        ? { weightKg: req.body.weightKg, length: req.body.length, width: req.body.width, height: req.body.height }
+        : null
+    );
+
+    let pkg;
+    if (rawPkg) {
+      pkg = {
+        totalWeightKg: Number(rawPkg.weightKg),
+        dimensions: {
+          length: Number(rawPkg.length),
+          width: Number(rawPkg.width),
+          height: Number(rawPkg.height),
+        },
+        manual: true,
+      };
+      try {
+        assertValidPackage(pkg);
+      } catch (pkgErr) {
+        return res.status(400).json({ success: false, message: pkgErr.message });
+      }
+    } else {
+      try {
+        pkg = await calculatePackage(order.order_items || []);
+      } catch (pkgErr) {
+        return res.status(400).json({ success: false, message: `Package calculation failed: ${pkgErr.message}` });
+      }
+    }
+
+    const declaredValue = Number(order.grand_total || order.subtotal || 200);
+    const result = await fetchLiveShiprathRate({
+      pincode: order.pincode,
+      pkg,
+      declaredValue,
+      filterPreferred: false,
+      allowEmpty: true,
+    });
+
+    const checkoutQuoteRef = order.selected_carrier_id
+      ? {
+          carrier_id: String(order.selected_carrier_id),
+          courier_id: order.selected_courier_id == null ? '' : String(order.selected_courier_id),
+          product_id: order.selected_product_id == null ? '' : String(order.selected_product_id),
+        }
+      : null;
+
+    const cleanRates = (result.allRates || result.rateList || []).map((r, index) => ({
+      carrier_id: r.carrier_id,
+      courier_id: r.courier_id ?? '',
+      product_id: r.product_id,
+      service_name: r.service_name,
+      service_provider: r.service_provider,
+      product_type_name: r.product_type_name,
+      service_type: r.service_type,
+      total_charges: r.total_charges,
+      zone_name: r.zone_name || r.zone || null,
+      zone: r.zone_name || r.zone || null,
+      estimated_delivery: r.estimated_delivery || null,
+      carrier_type: r.carrier_type ?? null,
+      rate_price: r.rate_price ?? null,
+      quoted_at: r.quoted_at,
+      isLowestCost: index === 0,
+      isCheckoutQuote: checkoutQuoteRef ? isSameRate(r, checkoutQuoteRef) : false,
+    }));
+
+    const pkgSummary = {
+      weightKg: result.weight,
+      length: result.dimensions.length,
+      width: result.dimensions.width,
+      height: result.dimensions.height,
+    };
+
+    const rateQuoteId = saveAdminRateQuote({
+      orderId: order.id,
+      pincode: result.pincode,
+      packageKey: buildPackageFingerprint(pkgSummary),
+      package: pkgSummary,
+      rates: cleanRates,
+    });
+
+    return res.json({
+      success: true,
+      rateQuoteId,
+      orderId: order.id,
+      pincode: result.pincode,
+      package: pkgSummary,
+      checkoutQuotedCourier: {
+        service_name: order.selected_service_name || null,
+        carrier_id: order.selected_carrier_id ?? null,
+        courier_id: order.selected_courier_id ?? null,
+        product_id: order.selected_product_id ?? null,
+        delivery_fee: order.selected_delivery_fee ?? order.delivery_fee ?? null,
+      },
+      rates: cleanRates,
+      emptyReason: cleanRates.length === 0
+        ? (result.emptyReason || `No courier services available for pincode ${result.pincode}.`)
+        : null,
+    });
+  } catch (error) {
+    console.error('[ADMIN COURIER RATES] Error:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to fetch courier rates from Shiprath.',
+    });
+  }
+};
+
+/**
+ * POST /api/orders/admin/:id/link-manual-shipment (and /api/shiprat/order/:id/link-manual-shipment)
+ * Records a shipment that was manually booked through the Shiprath dashboard so duplicate
+ * API shipments cannot be created for the order. Preserves all payment totals.
+ */
+export const linkManualShipmentForOrder = async (req, res) => {
+  let lockedOrderId = null;
+  try {
+    const orderId = req.params.id || req.body?.orderId;
+    const awb = String(req.body?.awb_number || req.body?.awb || '').trim();
+    const courierName = String(req.body?.courier_name || req.body?.service_name || '').trim();
+    const shipmentId = String(req.body?.shipment_id || '').trim() || null;
+    const confirmManualLink = Boolean(req.body?.confirmManualLink);
+
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'Order ID is required.' });
+    }
+    if (!awb) {
+      return res.status(400).json({ success: false, message: 'AWB number is required to link a manual shipment.' });
+    }
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(awb)) {
+      return res.status(400).json({ success: false, message: 'AWB number must be 4-64 alphanumeric characters (hyphens/underscores allowed).' });
+    }
+    if (!confirmManualLink) {
+      return res.status(400).json({
+        success: false,
+        code: 'CONFIRMATION_REQUIRED',
+        message: 'Confirm that this AWB was manually created in the Shiprath dashboard before linking.',
+      });
+    }
+
+    const isUuid = /^[0-9a-fA-F-]{36}$/.test(orderId);
+    let query = supabase.from('orders').select('*');
+    query = isUuid ? query.eq('id', orderId) : query.eq('order_number', orderId);
+    const { data: order, error } = await query.maybeSingle();
+
+    if (error || !order) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+
+    if (activeBookings.has(order.id)) {
+      return res.status(409).json({
+        success: false,
+        code: 'IN_PROGRESS',
+        message: 'A shipment operation is already running for this order.',
+      });
+    }
+    activeBookings.add(order.id);
+    lockedOrderId = order.id;
+
+    const blocked = shipmentBlockReason(order);
+    if (blocked && !String(order.payment_method || '').toLowerCase().includes('cod')) {
+      return res.status(400).json({ success: false, message: blocked });
+    }
+
+    const shipStatus = String(order.shipment_status || '').toLowerCase();
+    if (order.awb_number || order.awb || (order.shipment_id && shipStatus !== 'failed') || shipStatus === 'booked') {
+      return res.status(409).json({
+        success: false,
+        code: 'ALREADY_BOOKED',
+        message: `Shipment already exists (${order.awb_number || order.awb || order.shipment_id}).`,
+      });
+    }
+
+    // Prevent the same AWB from being linked across different orders
+    const { data: dupOrder, error: dupErr } = await supabase
+      .from('orders')
+      .select('id, order_number')
+      .neq('id', order.id)
+      .or(`awb_number.eq."${awb}",awb.eq."${awb}"`)
+      .maybeSingle();
+
+    if (dupErr) {
+      return res.status(500).json({ success: false, message: `Failed to verify AWB uniqueness: ${dupErr.message}` });
+    }
+    if (dupOrder) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_AWB',
+        message: `AWB "${awb}" is already assigned to order ${dupOrder.order_number || dupOrder.id}. Duplicate AWB linking is blocked.`,
+      });
+    }
+
+    const linkedCourierName = courierName || order.selected_service_name || 'Manual Shiprath Dashboard';
+    const nowIso = new Date().toISOString();
+    const attempts = Array.isArray(order.shipment_attempts) ? [...order.shipment_attempts] : [];
+    attempts.push({
+      at: nowIso,
+      service_name: linkedCourierName,
+      manual_dashboard_link: true,
+      awb_number: awb,
+      shipment_id: shipmentId,
+      ok: true,
+      message: 'Linked manual shipment booked in Shiprath dashboard',
+    });
+
+    const { error: upErr } = await safeUpdateOrder(order.id, {
+      awb_number: awb,
+      awb,
+      shipment_id: shipmentId,
+      courier_name: linkedCourierName,
+      booked_service_name: linkedCourierName,
+      shipment_status: 'booked',
+      order_status: 'shipped',
+      status: 'Shipped',
+      shipment_error: null,
+      shipment_booked_at: nowIso,
+      shipment_last_attempt_at: nowIso,
+      shipment_booking_response: {
+        ...(typeof order.shipment_booking_response === 'object' && order.shipment_booking_response !== null ? order.shipment_booking_response : {}),
+        manual_dashboard_booking: true,
+        awb_number: awb,
+        shipment_id: shipmentId,
+        courier_name: linkedCourierName,
+        linked_at: nowIso,
+        linked_by: req.user?.email || req.user?.id || 'admin',
+      },
+      shipment_attempts: attempts,
+    });
+
+    if (upErr) {
+      return res.status(500).json({ success: false, message: `Failed to save manual shipment link: ${upErr.message}` });
+    }
+
+    return res.json({
+      success: true,
+      manualLinked: true,
+      awb,
+      shipment_id: shipmentId,
+      courier_name: linkedCourierName,
+      order_status: 'shipped',
+      orderStatus: 'Shipped',
+      status: 'Shipped',
+      shipment_status: 'booked',
+    });
+  } catch (err) {
+    console.error('[ADMIN LINK MANUAL SHIPMENT] Error:', err);
+    return res.status(500).json({ success: false, message: err.message || 'Error linking manual shipment.' });
+  } finally {
+    if (lockedOrderId) activeBookings.delete(lockedOrderId);
+  }
+};
+
+/**
  * POST /api/orders/admin/:id/book-shipment (also /retry-shipment and /api/shipping/book)
  * Admin "Create Shipment" — the ONLY way a Shiprath shipment is created (nothing books at checkout).
- * Body: { package?: { weightKg, length, width, height }, force?: boolean, confirmNoExistingShipment?: boolean }
- *   force                      — only to retry an order stuck in 'creating'
- *   confirmNoExistingShipment  — required after an UNCERTAIN attempt (response lost; Shiprath may have booked it)
+ * Body: {
+ *   package?: { weightKg, length, width, height },
+ *   selectedCourier?: { carrier_id, courier_id, product_id, service_name, service_provider, product_type_name, total_charges, zone_name, carrier_type, rate_price },
+ *   rateQuoteId?: string,
+ *   ratePackage?: { weightKg, length, width, height },
+ *   force?: boolean,
+ *   confirmNoExistingShipment?: boolean
+ * }
  */
 export const bookShipmentForOrder = async (req, res) => {
+  let lockedOrderId = null;
   try {
     const orderId = req.params.id || req.body.orderId;
     const force = Boolean(req.body?.force);
@@ -1424,6 +2062,17 @@ export const bookShipmentForOrder = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
+    // Concurrency protection in the same Node process (DB claim provides atomic cross-instance locking)
+    if (activeBookings.has(order.id)) {
+      return res.status(409).json({
+        success: false,
+        code: 'IN_PROGRESS',
+        message: 'A shipment creation request is already running for this order. Wait for it to complete before retrying.',
+      });
+    }
+    activeBookings.add(order.id);
+    lockedOrderId = order.id;
+
     const blocked = shipmentBlockReason(order);
     if (blocked) {
       return res.status(400).json({ success: false, code: 'NOT_ELIGIBLE', message: blocked });
@@ -1431,16 +2080,17 @@ export const bookShipmentForOrder = async (req, res) => {
 
     const shipStatus = String(order.shipment_status || '').toLowerCase();
 
-    // A previous attempt lost Shiprath's response — the shipment may exist. Never re-book blindly.
+    // A previous attempt lost Shiprath's response or reported partial/remote-existing booking. Never re-book blindly.
     if (shipStatus === 'failed' && /^UNCERTAIN/i.test(order.shipment_error || '') && !req.body?.confirmNoExistingShipment) {
       return res.status(409).json({
         success: false,
         code: 'UNCERTAIN_PREVIOUS_ATTEMPT',
-        message: `The last attempt for ${order.order_number} lost Shiprath's response, so a shipment may already exist. Check the Shiprath panel for this order first; only retry if no shipment is there.`,
+        uncertain: true,
+        message: `The last attempt for ${order.order_number} had an uncertain or partial Shiprath result. Reconcile in the Shiprath dashboard first and confirm no shipment exists before retrying.`,
       });
     }
 
-    if (order.awb_number || order.awb || shipStatus === 'booked') {
+    if (order.awb_number || order.awb || (order.shipment_id && shipStatus !== 'failed') || shipStatus === 'booked') {
       if (['confirmed', 'processing', 'packed'].includes(String(order.order_status || '').toLowerCase())) {
         await safeUpdateOrder(order.id, { order_status: 'shipped', status: 'Shipped' });
       }
@@ -1450,7 +2100,7 @@ export const bookShipmentForOrder = async (req, res) => {
         order_status: 'shipped',
         orderStatus: 'Shipped',
         status: 'Shipped',
-        message: `Shipment already booked${order.awb_number ? ` (AWB ${order.awb_number})` : ''}. Not creating another one.`,
+        message: `Shipment already booked${order.awb_number ? ` (AWB ${order.awb_number})` : order.shipment_id ? ` (Shipment ID ${order.shipment_id})` : ''}. Not creating another one.`,
       });
     }
 
@@ -1462,10 +2112,130 @@ export const bookShipmentForOrder = async (req, res) => {
       });
     }
 
+    // Validate selected courier strictly against server-side quote & parcel fingerprint (never trust client IDs/charges alone)
+    let selectedRateToBook = null;
+    const rawCourierInput = req.body?.selectedCourier || req.body?.selectedRate || null;
+    if (rawCourierInput) {
+      const normalizedInput = normalizeShiprathRate(rawCourierInput);
+      const invalidReason = rateInvalidReason(normalizedInput);
+      if (invalidReason) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_COURIER_SELECTION',
+          message: `Invalid courier selection (${invalidReason}). Refresh courier rates and select a valid courier.`,
+        });
+      }
+
+      const rateQuoteId = String(req.body?.rateQuoteId || '').trim();
+      if (!rateQuoteId) {
+        return res.status(400).json({
+          success: false,
+          code: 'RATE_QUOTE_REQUIRED',
+          message: 'A server-issued rate quote is required. Refresh courier rates before creating shipment.',
+        });
+      }
+
+      // Determine the actual package dimensions being booked so stale rates cannot be used
+      let bookingPkgSummary = packageOverride;
+      if (!bookingPkgSummary) {
+        try {
+          const calcPkg = await calculatePackage(order.order_items || []);
+          bookingPkgSummary = { weightKg: calcPkg.totalWeightKg, ...calcPkg.dimensions };
+        } catch (pkgErr) {
+          return res.status(400).json({ success: false, message: `Package calculation failed: ${pkgErr.message}` });
+        }
+      }
+      const bookingPkgKey = buildPackageFingerprint(bookingPkgSummary);
+
+      const cachedQuote = getAdminRateQuote(rateQuoteId);
+      if (cachedQuote) {
+        if (String(cachedQuote.orderId) !== String(order.id)) {
+          return res.status(400).json({ success: false, code: 'RATE_QUOTE_MISMATCH', message: 'Rate quote belongs to a different order. Refresh courier rates.' });
+        }
+        if (cachedQuote.packageKey !== bookingPkgKey) {
+          return res.status(409).json({
+            success: false,
+            code: 'RATES_STALE',
+            message: 'Parcel weight or dimensions changed after courier rates were fetched. Refresh courier rates before creating shipment.',
+          });
+        }
+        const matched = cachedQuote.rates.find((r) => isSameRate(r, normalizedInput));
+        if (!matched) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_COURIER_SELECTION',
+            message: 'Selected courier does not match any option returned in the current rate quote. Refresh courier rates and choose again.',
+          });
+        }
+        if (Math.abs(Number(matched.total_charges) - Number(normalizedInput.total_charges)) > 0.01) {
+          return res.status(400).json({
+            success: false,
+            code: 'RATE_TAMPERED',
+            message: 'Selected courier shipping charge does not match server quote. Refresh courier rates before creating shipment.',
+          });
+        }
+        selectedRateToBook = normalizeShiprathRate(matched);
+      } else {
+        // Not in local RAM (expired, restart, or peer backend instance): verify HMAC token + re-fetch fresh server rates from Shiprath.
+        if (req.body?.ratePackage && buildPackageFingerprint(req.body.ratePackage) !== bookingPkgKey) {
+          return res.status(409).json({
+            success: false,
+            code: 'RATES_STALE',
+            message: 'Parcel weight or dimensions changed after courier rates were fetched. Refresh courier rates before creating shipment.',
+          });
+        }
+
+        const tokenCheck = verifyAdminQuoteToken(rateQuoteId, {
+          orderId: order.id,
+          pincode: order.pincode,
+          packageKey: bookingPkgKey,
+        });
+        if (!tokenCheck.valid) {
+          const isExpired = tokenCheck.reason === 'expired';
+          return res.status(isExpired ? 409 : 400).json({
+            success: false,
+            code: isExpired ? 'RATE_QUOTE_EXPIRED' : 'INVALID_RATE_QUOTE',
+            message: isExpired
+              ? 'Courier rate quote has expired. Refresh courier rates before creating shipment.'
+              : 'Invalid or mismatched courier rate quote. Refresh courier rates before creating shipment.',
+          });
+        }
+
+        let liveResult;
+        try {
+          liveResult = await fetchLiveShiprathRate({
+            pincode: order.pincode,
+            pkg: { totalWeightKg: bookingPkgSummary.weightKg, dimensions: bookingPkgSummary },
+            declaredValue: Number(order.grand_total || order.subtotal || 200),
+            filterPreferred: false,
+            allowEmpty: true,
+          });
+        } catch (rateErr) {
+          return res.status(502).json({
+            success: false,
+            code: 'RATE_REVERIFY_FAILED',
+            message: `Could not re-verify courier rate with Shiprath: ${rateErr.message}`,
+          });
+        }
+
+        const liveMatched = (liveResult.allRates || liveResult.rateList || []).find((r) => isSameRate(r, normalizedInput));
+        if (!liveMatched || Math.abs(Number(liveMatched.total_charges) - Number(normalizedInput.total_charges)) > 0.01) {
+          return res.status(409).json({
+            success: false,
+            code: 'RATE_QUOTE_EXPIRED',
+            message: 'Selected courier rate is no longer available or its pricing changed on Shiprath. Refresh courier rates.',
+          });
+        }
+        selectedRateToBook = normalizeShiprathRate(liveMatched);
+      }
+    }
+
     const fromStatuses = force
       ? ['creating', ...SHIPMENT_CREATABLE.filter((s) => s !== '')]
       : SHIPMENT_CREATABLE.filter((s) => s !== '');
-    const { claimed, error: claimErr } = await claimOrderForBooking(order.id, fromStatuses);
+    const { claimed, error: claimErr } = await claimOrderForBooking(order.id, fromStatuses, {
+      expectedLastAttemptAt: force ? (order.shipment_last_attempt_at || null) : null,
+    });
     if (claimErr) {
       return res.status(500).json({ success: false, message: `Could not lock order for booking: ${claimErr.message}` });
     }
@@ -1473,10 +2243,9 @@ export const bookShipmentForOrder = async (req, res) => {
       return res.status(409).json({ success: false, code: 'STATE_CHANGED', message: 'Shipment state changed while retrying. Refresh and check again.' });
     }
 
-    // Re-read after taking the lock: the customer may have cancelled between our first read and the claim
-    // The cancellation record counts even if the order row was never updated (older releases)
+    // Re-read after taking the lock: verify order was neither cancelled nor unpaid concurrently
     const [{ data: lockedOrder }, { data: cancellationRow }] = await Promise.all([
-      supabase.from('orders').select('order_status').eq('id', order.id).maybeSingle(),
+      supabase.from('orders').select('order_status, payment_status, awb_number, awb, shipment_id').eq('id', order.id).maybeSingle(),
       supabase.from('order_cancellations').select('id').eq('order_id', order.id).maybeSingle(),
     ]);
     if (cancellationRow || String(lockedOrder?.order_status || '').toLowerCase() === 'cancelled') {
@@ -1484,9 +2253,17 @@ export const bookShipmentForOrder = async (req, res) => {
       await safeUpdateOrder(order.id, { shipment_status: 'cancelled' });
       return res.status(400).json({ success: false, code: 'NOT_ELIGIBLE', message: 'This order was cancelled — no shipment was created.' });
     }
+    if (String(lockedOrder?.payment_status || '').toLowerCase() !== 'paid') {
+      await safeUpdateOrder(order.id, { shipment_status: shipStatus || 'pending' });
+      return res.status(400).json({ success: false, code: 'NOT_ELIGIBLE', message: 'Order payment status is no longer paid — shipment cancelled.' });
+    }
 
-    console.log(`[ADMIN CREATE SHIPMENT] ${order.order_number} by ${req.user?.email || req.user?.id || 'admin'} (previous status: ${shipStatus || 'none'}${force ? ', forced' : ''}${packageOverride ? ', manual package' : ''})`);
-    const result = await bookShiprathShipment(order, { packageOverride });
+    console.log(`[ADMIN CREATE SHIPMENT] ${order.order_number} by ${req.user?.email || req.user?.id || 'admin'} (previous status: ${shipStatus || 'none'}${force ? ', forced' : ''}${packageOverride ? ', manual package' : ''}${selectedRateToBook ? `, courier: ${selectedRateToBook.service_name}` : ''})`);
+    const result = await bookShiprathShipment(order, {
+      packageOverride,
+      selectedRate: selectedRateToBook,
+      disableAutoFallback: Boolean(selectedRateToBook),
+    });
 
     if (!result || result.error) {
       const realError = result?.rawError || result?.error || 'Shiprath booking failed.';
@@ -1497,6 +2274,10 @@ export const bookShipmentForOrder = async (req, res) => {
         rawError: realError,
         courierFailures: result?.courierFailures || [],
         uncertain: Boolean(result?.uncertain),
+        partialShipment: Boolean(result?.partialShipment),
+        partialShipmentId: result?.partialShipmentId || null,
+        partialAwb: result?.partialAwb || null,
+        errorCategory: result?.errorCategory || 'BOOKING_REJECTED',
       });
     }
 
@@ -1522,6 +2303,8 @@ export const bookShipmentForOrder = async (req, res) => {
   } catch (error) {
     console.error('[SHIPRATH RETRY ROUTE] Exception:', error.message);
     return res.status(500).json({ success: false, message: 'Error booking shipment.', error: error.message });
+  } finally {
+    if (lockedOrderId) activeBookings.delete(lockedOrderId);
   }
 };
 

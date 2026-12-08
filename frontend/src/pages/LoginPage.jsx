@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { User, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { Phone, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthLayout, AuthInput, AuthButton, AuthAlert } from '../components/common/AuthComponents';
-import { parseLoginIdentifier } from '../utils/loginIdentifier';
+import { parseMobileNumber } from '../utils/loginIdentifier';
 import GoogleAuthButton, { AuthDivider } from '../components/GoogleAuthButton';
 
 export default function LoginPage() {
@@ -12,7 +12,7 @@ export default function LoginPage() {
   const location = useLocation();
   const { login } = useAuth();
   const { toast } = useToast();
-  const [identifier, setIdentifier] = useState('');
+  const [mobile, setMobile] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
@@ -20,7 +20,7 @@ export default function LoginPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const parsed = parseLoginIdentifier(identifier);
+    const parsed = parseMobileNumber(mobile);
     if (parsed.error) {
       setError(parsed.error);
       return;
@@ -34,12 +34,12 @@ export default function LoginPage() {
     setError('');
 
     try {
-      const user = await login(parsed.value, password);
+      const user = await login(parsed.value, password, 'mobile');
       toast.success(`Welcome back, ${user?.name || 'Customer'}!`);
       const returnTarget = location.state?.from || (user?.role === 'admin' ? '/admin/dashboard' : '/account');
       navigate(returnTarget, { replace: true });
     } catch (err) {
-      const fallback = parsed.type === 'phone' ? 'Invalid mobile number or password. Please try again.' : 'Invalid email or password. Please try again.';
+      const fallback = 'Invalid mobile number or password. Please try again.';
       const msg = err.response?.data?.message || (err.response ? fallback : 'Could not reach MILASTY. Please check your connection and try again.');
       setError(msg);
       toast.error(msg);
@@ -62,27 +62,27 @@ export default function LoginPage() {
       <GoogleAuthButton text="Continue with Google" />
 
       {/* Clear Divider */}
-      <AuthDivider text="OR CONTINUE WITH EMAIL / PHONE" />
+      <AuthDivider text="OR CONTINUE WITH MOBILE NUMBER" />
 
       {/* Login Form */}
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
-        {/* Email or mobile number */}
+        {/* Mobile Number */}
         <AuthInput
-          label="EMAIL ADDRESS OR MOBILE NUMBER"
-          type="text"
-          inputMode="email"
-          icon={User}
-          value={identifier}
+          label="MOBILE NUMBER"
+          type="tel"
+          inputMode="numeric"
+          icon={Phone}
+          value={mobile}
           onChange={(e) => {
-            setIdentifier(e.target.value);
+            setMobile(e.target.value);
             if (error) setError('');
           }}
-          placeholder="Enter your email or mobile number"
+          placeholder="Enter your mobile number"
           required
-          autoComplete="username"
+          autoComplete="tel-national"
           autoCapitalize="none"
           spellCheck={false}
-          id="login-identifier"
+          id="login-mobile"
         />
 
         {/* Password Field with Forgot Link & Eye Toggle */}
@@ -157,12 +157,20 @@ export default function LoginPage() {
         </AuthButton>
       </form>
 
-      {/* Switch to Register */}
-      <div style={{ textAlign: 'center', fontSize: '0.9rem', color: '#4A3525', fontWeight: '600', paddingTop: '0.2rem' }}>
-        Don't have an account?{' '}
-        <Link to="/register" state={{ from: location.state?.from }} style={{ color: '#1F5A28', fontWeight: '800', textDecoration: 'none' }}>
-          Create one here
-        </Link>
+      {/* Switch to Register & Email-Only Account Recovery */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', textAlign: 'center', paddingTop: '0.2rem' }}>
+        <div style={{ fontSize: '0.9rem', color: '#4A3525', fontWeight: '600' }}>
+          Don&apos;t have an account?{' '}
+          <Link to="/register" state={{ from: location.state?.from }} style={{ color: '#1F5A28', fontWeight: '800', textDecoration: 'none' }}>
+            Create one here
+          </Link>
+        </div>
+        <div style={{ fontSize: '0.8rem', color: '#634B3B', fontWeight: '600' }}>
+          Registered earlier with email only?{' '}
+          <Link to="/link-mobile" state={{ from: location.state?.from }} style={{ color: '#1F5A28', fontWeight: '700', textDecoration: 'none' }}>
+            Link mobile number
+          </Link>
+        </div>
       </div>
     </AuthLayout>
   );

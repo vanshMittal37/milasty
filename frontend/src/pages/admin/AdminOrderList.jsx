@@ -299,7 +299,19 @@ export default function AdminOrderList() {
       const patch = {
         awb_number: result.awb || null,
         awb: result.awb || null,
+        shipment_id: result.shipment_id || null,
         courier_name: result.courier_name || 'Shiprath Partner',
+        booked_carrier_id: result.carrier_id ?? null,
+        booked_courier_id: result.courier_id ?? null,
+        booked_product_id: result.product_id ?? null,
+        booked_service_name: result.courier_name || null,
+        booked_service_provider: result.service_provider || null,
+        booked_shipping_charge: result.booked_shipping_charge ?? result.quoted_shipping_charge ?? null,
+        quoted_shipping_charge: result.quoted_shipping_charge ?? null,
+        actual_booking_charge: result.actual_booking_charge ?? null,
+        shipping_label_url: result.shipping_label_url || null,
+        shipping_label_status: result.shipping_label_status || (result.shipping_label_url ? 'generated' : 'not_generated'),
+        tracking_url: result.tracking_url || null,
         shipment_status: 'booked',
         shipment_error: null,
         orderStatus: 'Shipped',
@@ -1337,26 +1349,30 @@ export default function AdminOrderList() {
               {/* Internal shipping details (admin only — never shown to customers) */}
               {(() => {
                 const so = selectedOrder;
-                const fallbackUsed = so.booked_carrier_id && (
+                const selectionMode = so.shipment_booking_response?._milasty_meta?.selection_mode;
+                const courierDiffersFromCheckout = so.booked_carrier_id && (
                   String(so.booked_carrier_id) !== String(so.selected_carrier_id ?? '') ||
                   String(so.booked_courier_id ?? '') !== String(so.selected_courier_id ?? '') ||
                   String(so.booked_product_id ?? '') !== String(so.selected_product_id ?? '')
                 );
                 const show = (v) => (v === null || v === undefined ? '—' : v === '' ? '"" (empty)' : String(v));
+                const bookedLabel = courierDiffersFromCheckout
+                  ? (selectionMode === 'admin_selected' ? 'Booked courier (admin selected)' : 'Booked with (fallback)')
+                  : 'Booked courier';
                 const rows = [
                   ['Payment', `${String(so.paymentStatus || so.payment_status || '').toUpperCase()}`],
                   ['Razorpay Order ID', show(so.razorpay_order_id)],
                   ['Razorpay Payment ID', show(so.razorpay_payment_id || so.paymentId)],
                   ['Customer shipping charge', `₹${so.deliveryFee ?? so.delivery_fee ?? 0}`],
-                  ['Selected courier', show(so.selected_service_name)],
-                  ['Carrier ID', show(so.selected_carrier_id)],
-                  ['Courier ID', show(so.selected_courier_id)],
-                  ['Product ID', show(so.selected_product_id)],
-                  ['Shiprath rate', so.selected_delivery_fee != null ? `₹${so.selected_delivery_fee}` : '—'],
-                  ...(fallbackUsed ? [
-                    ['Booked with (fallback)', show(so.booked_service_name)],
-                    ['Booked carrier / courier / product', `${show(so.booked_carrier_id)} / ${show(so.booked_courier_id)} / ${show(so.booked_product_id)}`],
-                    ['Booked rate', so.booked_shipping_charge != null ? `₹${so.booked_shipping_charge}` : '—'],
+                  ['Courier quoted at checkout', show(so.selected_service_name)],
+                  ['Checkout Carrier / Courier / Product IDs', so.selected_carrier_id ? `${show(so.selected_carrier_id)} / ${show(so.selected_courier_id)} / ${show(so.selected_product_id)}` : '—'],
+                  ['Checkout Shiprath rate', so.selected_delivery_fee != null ? `₹${so.selected_delivery_fee}` : '—'],
+                  ...(so.booked_carrier_id || so.booked_service_name ? [
+                    [bookedLabel, show(so.booked_service_name || so.courier_name)],
+                    ...(so.booked_service_provider ? [['Booked provider', show(so.booked_service_provider)]] : []),
+                    ['Booked Carrier / Courier / Product IDs', `${show(so.booked_carrier_id)} / ${show(so.booked_courier_id)} / ${show(so.booked_product_id)}`],
+                    ...(so.quoted_shipping_charge != null ? [['Quoted Shiprath charge', `₹${so.quoted_shipping_charge}`]] : []),
+                    ['Booked rate (actual)', (so.actual_booking_charge ?? so.booked_shipping_charge) != null ? `₹${so.actual_booking_charge ?? so.booked_shipping_charge}` : '—'],
                   ] : []),
                   ['Package weight', so.package_weight_kg != null ? `${Number(so.package_weight_kg)} kg${so.package_is_manual ? ' (manual)' : ''}` : '—'],
                   ['Package size', so.package_length_cm != null ? `${Number(so.package_length_cm)} × ${Number(so.package_width_cm)} × ${Number(so.package_height_cm)} cm` : '—'],

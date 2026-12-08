@@ -18,6 +18,8 @@ import {
   getUserPreferences,
   updateUserPreferences,
   googleAuth,
+  sendLinkMobileOtp,
+  verifyLinkMobileOtp,
 } from '../controllers/authController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
@@ -28,6 +30,8 @@ router.post('/register', registerUser);
 router.post('/signup/send-otp', sendSignupOtp);
 router.post('/signup/verify-otp', verifySignupOtp);
 router.post('/login', loginUser);
+router.post('/link-mobile/send-otp', sendLinkMobileOtp);
+router.post('/link-mobile/verify', verifyLinkMobileOtp);
 router.get('/me', protect, getMe);
 router.get('/preferences', protect, getUserPreferences);
 router.put('/preferences', protect, updateUserPreferences);

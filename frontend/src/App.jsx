@@ -31,6 +31,7 @@ import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
+import LinkMobilePage from './pages/LinkMobilePage';
 import AccountDashboard from './pages/AccountDashboard';
 import OrderHistoryPage from './pages/OrderHistoryPage';
 import CustomerOrderDetailPage from './pages/CustomerOrderDetailPage';
@@ -40,6 +41,7 @@ import CustomerInquiryDetail from './pages/CustomerInquiryDetail';
 
 // Admin Panel Layout & Pages
 import AdminLayout from './layouts/AdminLayout';
+import AdminLoginPage from './pages/admin/AdminLoginPage';
 import AdminDashboardMain from './pages/admin/AdminDashboardMain';
 import AdminProductList from './pages/admin/AdminProductList';
 import AdminProductForm from './pages/admin/AdminProductForm';
@@ -158,6 +160,7 @@ export default function App() {
                   <ScrollToTop />
                   <Routes>
                     {/* Admin Separate Portal */}
+                    <Route path="/admin/login" element={<AdminLoginPage />} />
                     <Route path="/admin" element={<AdminLayout />}>
                       <Route path="dashboard" element={<AdminDashboardMain />} />
                       <Route path="products" element={<AdminProductList />} />
@@ -219,6 +222,7 @@ export default function App() {
                       <Route path="/order-success/:orderId" element={<OrderSuccessPage />} />
                       <Route path="/login" element={<LoginPage />} />
                       <Route path="/register" element={<RegisterPage />} />
+                      <Route path="/link-mobile" element={<LinkMobilePage />} />
                       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                       <Route path="/reset-password" element={<ResetPasswordPage />} />
                     </Route>

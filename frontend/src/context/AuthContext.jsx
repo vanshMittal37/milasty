@@ -35,9 +35,13 @@ export const AuthProvider = ({ children }) => {
     }
   }, [user]);
 
-  // identifier: email address or mobile number
-  const login = async (identifier, password) => {
-    const res = await api.post('/auth/login', { identifier, password });
+  // identifier: email address or mobile number (customer login passes loginMode='mobile')
+  const login = async (identifier, password, loginMode = null) => {
+    const res = await api.post('/auth/login', {
+      identifier,
+      password,
+      ...(loginMode ? { loginMode } : {}),
+    });
     if (res.data?.token) {
       api.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
       localStorage.setItem('milasty_token', res.data.token);
@@ -45,6 +49,16 @@ export const AuthProvider = ({ children }) => {
     setUser(res.data);
     setToken(res.data.token);
     return res.data;
+  };
+
+  const applyAuthSession = (authData) => {
+    if (authData?.token) {
+      api.defaults.headers.common['Authorization'] = `Bearer ${authData.token}`;
+      localStorage.setItem('milasty_token', authData.token);
+      setToken(authData.token);
+    }
+    setUser(authData);
+    return authData;
   };
 
   const register = async (name, email, password, phone, otp = null) => {
@@ -145,6 +159,7 @@ export const AuthProvider = ({ children }) => {
         isAuthenticated: !!token,
         isAdmin: user?.role === 'admin',
         login,
+        applyAuthSession,
         loginWithGoogle,
         register,
         logout,

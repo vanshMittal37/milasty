@@ -591,6 +591,11 @@ export const formatOrderPayload = (o) => {
     selected_product_id: o.selected_product_id ?? null,
     selected_service_name: o.selected_service_name || null,
     selected_delivery_fee: o.selected_delivery_fee || null,
+    booked_service_provider: o.booked_service_provider || o.shipment_booking_response?._milasty_meta?.selected_provider || null,
+    booked_zone_name: o.booked_zone_name || o.shipment_booking_response?._milasty_meta?.zone_name || null,
+    booked_product_type_name: o.booked_product_type_name || o.shipment_booking_response?._milasty_meta?.product_type_name || null,
+    quoted_shipping_charge: o.quoted_shipping_charge ?? o.shipment_booking_response?._milasty_meta?.quoted_shipping_charge ?? null,
+    actual_booking_charge: o.actual_booking_charge ?? o.shipment_booking_response?._milasty_meta?.actual_booking_charge ?? null,
   };
 };
 
@@ -599,6 +604,7 @@ const INTERNAL_ORDER_FIELDS = [
   'selected_carrier_id', 'selected_courier_id', 'selected_product_id', 'selected_service_name', 'selected_delivery_fee',
   'selected_rate_snapshot', 'shipping_rate_options', 'quoted_weight_kg',
   'booked_carrier_id', 'booked_courier_id', 'booked_product_id', 'booked_service_name', 'booked_shipping_charge',
+  'booked_service_provider', 'booked_zone_name', 'booked_product_type_name', 'quoted_shipping_charge', 'actual_booking_charge',
   'shipment_booking_response', 'shipment_attempts', 'shipment_error', 'shipment_last_attempt_at',
   'tracking_url', 'shipment_id', 'razorpay_signature',
 ];

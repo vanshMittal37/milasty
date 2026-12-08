@@ -4,6 +4,8 @@ import {
   checkShiprathConnection,
   adminTestRate,
   bookShipmentForOrder,
+  getAdminOrderCourierRates,
+  linkManualShipmentForOrder,
   trackShipment,
   trackOrderShipment,
   diagnoseCredentials,
@@ -44,7 +46,9 @@ router.get('/connection-status', protect, adminOnly, checkShiprathConnection);
 // Admin-only rate calculation test (without creating shipment)
 router.post('/test-rate', protect, adminOnly, adminTestRate);
 
-// Manual shipment creation trigger
+// Manual shipment creation & courier rate lookup
+router.post('/order/:id/courier-rates', protect, adminOnly, getAdminOrderCourierRates);
+router.post('/order/:id/link-manual-shipment', protect, adminOnly, linkManualShipmentForOrder);
 router.post('/book', protect, adminOnly, bookShipmentForOrder);
 
 // ─── Post-Shipment Fulfillment: Pickup & Shipping Slip Endpoints ─────────────

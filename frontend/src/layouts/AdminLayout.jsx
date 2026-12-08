@@ -88,9 +88,9 @@ export default function AdminLayout() {
   // Securely protect layout from unauthenticated access
   useEffect(() => {
     if (!isAuthenticated || !isAdmin) {
-      navigate('/login');
+      navigate('/admin/login', { state: { from: location.pathname }, replace: true });
     }
-  }, [isAuthenticated, isAdmin, navigate]);
+  }, [isAuthenticated, isAdmin, navigate, location.pathname]);
 
   if (!isAuthenticated || !isAdmin) {
     return null;
