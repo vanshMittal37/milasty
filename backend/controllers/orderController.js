@@ -9,6 +9,7 @@ import { resolveRecipient } from '../utils/orderRecipient.js';
 import { triggerOrderNotificationAsync } from '../services/orderNotificationService.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { validateOrderItemsAvailability } from '../utils/productAvailability.js';
+import { roundMoney } from '../utils/money.js';
 
 /**
  * A cancellation record means the order is cancelled, whatever the order row says (older releases
@@ -177,8 +178,9 @@ export const createOrder = async (req, res) => {
         }
       }
 
-      const itemTotal = unitPrice * item.quantity;
-      subtotal += itemTotal;
+      const cleanUnitPrice = roundMoney(unitPrice);
+      const itemTotal = roundMoney(cleanUnitPrice * Number(item.quantity || 1));
+      subtotal = roundMoney(subtotal + itemTotal);
 
       const rawNote = item.customization_note || item.customizationNote || item.instruction || item.notes || null;
       const cleanNote = rawNote ? String(rawNote).trim().slice(0, 300) : null;
@@ -189,7 +191,7 @@ export const createOrder = async (req, res) => {
         product_image: item.image || item.product_image || (dbProduct ? (dbProduct.image_url || dbProduct.primary_image) : null) || null,
         variant_id: item.variantId || item.variant_id || (dbVariant ? dbVariant.id : null),
         variant_name: item.variantName || item.variant_name || item.variantWeight || item.variant_weight || (dbVariant ? (dbVariant.name || dbVariant.weight) : 'Standard Pack'),
-        unit_price: unitPrice,
+        unit_price: cleanUnitPrice,
         quantity: item.quantity,
         total_price: itemTotal,
         shipping_weight: itemShippingWeight != null ? itemShippingWeight : (dbProduct?.shipping_weight != null ? Number(dbProduct.shipping_weight) : null),
@@ -204,7 +206,8 @@ export const createOrder = async (req, res) => {
       .join(' | ');
 
     // SERVER-ENFORCED DELIVERY CHARGE FROM DATABASE
-    const { deliveryFee: courierFee, city: deliveryCity, state: deliveryState } = await getDeliveryChargeForPincode(finalPincode, subtotal);
+    const { deliveryFee: rawCourierFee, city: deliveryCity, state: deliveryState } = await getDeliveryChargeForPincode(finalPincode, subtotal);
+    const courierFee = roundMoney(rawCourierFee);
     // Free delivery offer (Coupons tab) waives the delivery charge above the threshold
     const deliveryFee = qualifiesForFreeDelivery(subtotal, await getFreeDeliveryThreshold()) ? 0 : courierFee;
 
@@ -240,9 +243,9 @@ export const createOrder = async (req, res) => {
               if (maxCap > 0 && calc > maxCap) {
                 calc = maxCap;
               }
-              discountAmount = Math.min(subtotal, calc);
+              discountAmount = roundMoney(Math.min(subtotal, calc));
             } else {
-              discountAmount = Math.min(subtotal, valNum);
+              discountAmount = roundMoney(Math.min(subtotal, valNum));
             }
           }
         }
@@ -251,7 +254,7 @@ export const createOrder = async (req, res) => {
       }
     }
 
-    const grandTotal = Math.max(0, subtotal - discountAmount + deliveryFee);
+    const grandTotal = Math.max(0, roundMoney(subtotal - discountAmount + deliveryFee));
     const orderNumber = `MIL-${Date.now().toString().slice(-6)}`;
     const cleanPaymentMethod = (paymentMethod || 'cod').toLowerCase();
     const isCod = cleanPaymentMethod === 'cod';

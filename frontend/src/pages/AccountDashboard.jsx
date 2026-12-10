@@ -13,6 +13,7 @@ import { useToast } from '../context/ToastContext';
 import ConfirmationModal from '../components/ConfirmationModal';
 import api from '../api/axios';
 import OrderItemImage from '../components/OrderItemImage';
+import { formatPrice } from '../utils/currency';
 
 
 // — Design tokens (mirrors --cp-* variables for inline JS)
@@ -592,7 +593,7 @@ export default function AccountDashboard() {
                           <div style={{ fontSize: '0.74rem', color: T.textMuted, display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.1rem' }}>
                             <Calendar size={11} /> {date}
                           </div>
-                          <div style={{ fontSize: '0.88rem', fontWeight: '800', color: T.textPrimary, marginTop: '0.2rem' }}>₹{order.totalAmount}</div>
+                          <div style={{ fontSize: '0.88rem', fontWeight: '800', color: T.textPrimary, marginTop: '0.2rem' }}>₹{formatPrice(order.totalAmount)}</div>
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.5rem', flexShrink: 0 }}>
                           <OrderStatusBadge status={status} />
@@ -699,7 +700,7 @@ export default function AccountDashboard() {
                             <OrderItemImage item={item} size={52} />
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <div style={{ fontSize: '0.88rem', fontWeight: '700', color: T.textPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.title}</div>
-                              <div style={{ fontSize: '0.76rem', color: T.textMuted }}>Qty: {item.quantity} • ₹{item.price * item.quantity}</div>
+                              <div style={{ fontSize: '0.76rem', color: T.textMuted }}>Qty: {item.quantity} • ₹{formatPrice(Number(item.price || 0) * Number(item.quantity || 1))}</div>
                             </div>
                           </div>
                         ))}
@@ -711,7 +712,7 @@ export default function AccountDashboard() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.85rem', borderTop: `1px solid ${T.border}` }}>
                       <div>
                         <div style={{ fontSize: '0.7rem', color: T.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: '600' }}>Total Paid</div>
-                        <div style={{ fontSize: '1.2rem', fontWeight: '900', color: T.textPrimary }}>₹{order.totalAmount}</div>
+                        <div style={{ fontSize: '1.2rem', fontWeight: '900', color: T.textPrimary }}>₹{formatPrice(order.totalAmount)}</div>
                       </div>
                       <Link to={`/account/orders/${order._id}`} style={{
                         padding: '0.6rem 1.25rem', fontSize: '0.82rem', fontWeight: '700', borderRadius: '10px',
@@ -796,8 +797,8 @@ export default function AccountDashboard() {
 
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.65rem', borderTop: `1px solid ${T.border}` }}>
                         <div>
-                          <span style={{ fontSize: '1.1rem', fontWeight: '900', color: T.textPrimary }}>₹{price}</span>
-                          {original && original > price && <span style={{ fontSize: '0.78rem', color: T.textMuted, textDecoration: 'line-through', marginLeft: '0.4rem' }}>₹{original}</span>}
+                          <span style={{ fontSize: '1.1rem', fontWeight: '900', color: T.textPrimary }}>₹{formatPrice(price)}</span>
+                          {original && original > price && <span style={{ fontSize: '0.78rem', color: T.textMuted, textDecoration: 'line-through', marginLeft: '0.4rem' }}>₹{formatPrice(original)}</span>}
                         </div>
                         <button
                           type="button"

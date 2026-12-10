@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import api from '../api/axios';
 import { useAuth } from './AuthContext';
+import { roundPrice } from '../utils/currency';
 
 const CartContext = createContext();
 
@@ -64,11 +65,11 @@ export const CartProvider = ({ children }) => {
       if (map.has(key)) {
         const existing = map.get(key);
         const newQty = Number(existing.quantity || 0) + Number(guestItem.quantity || 0);
-        const unitPrice = Number(existing.unitPrice || guestItem.unitPrice || 0);
+        const unitPrice = roundPrice(existing.unitPrice || guestItem.unitPrice || 0);
         map.set(key, {
           ...existing,
           quantity: newQty,
-          totalPrice: unitPrice * newQty,
+          totalPrice: roundPrice(unitPrice * newQty),
         });
       } else {
         map.set(key, { ...guestItem });
@@ -199,7 +200,7 @@ export const CartProvider = ({ children }) => {
       return false;
     }
 
-    const unitPrice = selectedVariant.price !== undefined ? Number(selectedVariant.price) : Number(product.price || 0);
+    const unitPrice = roundPrice(selectedVariant.price !== undefined ? selectedVariant.price : (product.price || 0));
     const variantName = selectedVariant.name || selectedVariant.variantName || product.netWeight || product.net_weight || 'Standard Pack';
     const variantId = selectedVariant.id || selectedVariant._id || (selectedVariant.name ? variantName : 'base');
     const pId = product._id || product.id || product.slug || 'item';
@@ -222,10 +223,11 @@ export const CartProvider = ({ children }) => {
     if (existingIdx > -1) {
       updatedList = [...cartItems];
       const newQty = updatedList[existingIdx].quantity + qty;
+      const existingUnit = roundPrice(updatedList[existingIdx].unitPrice ?? unitPrice);
       updatedList[existingIdx] = {
         ...updatedList[existingIdx],
         quantity: newQty,
-        totalPrice: updatedList[existingIdx].unitPrice * newQty,
+        totalPrice: roundPrice(existingUnit * newQty),
       };
     } else {
       updatedList = [
@@ -240,10 +242,10 @@ export const CartProvider = ({ children }) => {
           weight: selectedVariant.weight || product.netWeight || product.net_weight || product.nutritionFacts?.net_weight || product.weight || null,
           variantWeight: selectedVariant.weight || product.netWeight || product.net_weight || product.nutritionFacts?.net_weight || product.weight || null,
           unitPrice,
-          originalPrice: Number(selectedVariant.originalPrice || selectedVariant.price || product.originalPrice || product.price || unitPrice),
+          originalPrice: roundPrice(selectedVariant.originalPrice || selectedVariant.price || product.originalPrice || product.price || unitPrice),
           shipping_weight: selectedVariant.shipping_weight || selectedVariant.shippingWeight || product.shipping_weight || product.shippingWeight || null,
           quantity: qty,
-          totalPrice: unitPrice * qty,
+          totalPrice: roundPrice(unitPrice * qty),
           customization_note: cleanNote || null,
           allow_customization: allowCustomization,
           customization_placeholder: placeholder,
@@ -314,7 +316,7 @@ export const CartProvider = ({ children }) => {
         return {
           ...item,
           quantity: newQty,
-          totalPrice: item.unitPrice * newQty,
+          totalPrice: roundPrice(Number(item.unitPrice ?? item.price ?? 0) * newQty),
         };
       }
       return item;
@@ -435,7 +437,7 @@ export const CartProvider = ({ children }) => {
       return;
     }
 
-    const unitPrice = Number(variant.price || 0);
+    const unitPrice = roundPrice(variant.price || 0);
     const newVariantId = variant.id || variant._id || null;
     const newVariantName = variant.name || variant.weight || source.variantName;
     const note = String(source.customization_note || '').trim();
@@ -453,7 +455,7 @@ export const CartProvider = ({ children }) => {
       updatedList = cartItems
         .filter((item) => item.cartItemId !== targetId)
         .map((item) => (item.cartItemId === duplicate.cartItemId
-          ? { ...item, quantity: qty, totalPrice: item.unitPrice * qty }
+          ? { ...item, quantity: qty, totalPrice: roundPrice(Number(item.unitPrice ?? item.price ?? 0) * qty) }
           : item));
     } else {
       updatedList = cartItems.map((item) => (item.cartItemId === targetId
@@ -464,9 +466,9 @@ export const CartProvider = ({ children }) => {
             weight: variant.weight || item.weight,
             variantWeight: variant.weight || item.variantWeight,
             unitPrice,
-            originalPrice: Number(variant.originalPrice || variant.price || unitPrice),
+            originalPrice: roundPrice(variant.originalPrice || variant.price || unitPrice),
             shipping_weight: variant.shippingWeight ?? variant.shipping_weight ?? item.shipping_weight ?? null,
-            totalPrice: unitPrice * item.quantity,
+            totalPrice: roundPrice(unitPrice * item.quantity),
           }
         : item));
     }
@@ -501,7 +503,12 @@ export const CartProvider = ({ children }) => {
     } catch (e) {}
   };
 
-  const subtotal = cartItems.reduce((acc, item) => acc + item.totalPrice, 0);
+  const subtotal = roundPrice(
+    cartItems.reduce(
+      (acc, item) => acc + roundPrice(item.totalPrice ?? (Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 1))),
+      0
+    )
+  );
 
   // Recalculate or revalidate coupon discount when subtotal modifies
   useEffect(() => {
@@ -535,9 +542,9 @@ export const CartProvider = ({ children }) => {
       if (maxCap > 0 && calc > maxCap) {
         calc = maxCap;
       }
-      newDiscount = Math.min(subtotal, calc);
+      newDiscount = roundPrice(Math.min(subtotal, calc));
     } else {
-      newDiscount = Math.min(subtotal, valNum);
+      newDiscount = roundPrice(Math.min(subtotal, valNum));
     }
 
     setCouponDiscountAmount(newDiscount);
@@ -548,16 +555,16 @@ export const CartProvider = ({ children }) => {
   const [freeDeliveryThreshold, setFreeDeliveryThreshold] = useState(null);
   useEffect(() => {
     api.get('/coupons/free-delivery')
-      .then((res) => setFreeDeliveryThreshold(res.data?.active ? Number(res.data.threshold) : null))
+      .then((res) => setFreeDeliveryThreshold(res.data?.active ? roundPrice(res.data.threshold) : null))
       .catch(() => setFreeDeliveryThreshold(null));
   }, [isCartOpen]);
 
   const hasFreeDeliveryOffer = freeDeliveryThreshold !== null;
   const isFreeDelivery = hasFreeDeliveryOffer && subtotal >= freeDeliveryThreshold;
-  const amountForFreeDelivery = hasFreeDeliveryOffer ? Math.max(0, freeDeliveryThreshold - subtotal) : 0;
+  const amountForFreeDelivery = hasFreeDeliveryOffer ? Math.max(0, roundPrice(freeDeliveryThreshold - subtotal)) : 0;
 
   const deliveryFee = 0;
-  const grandTotal = Math.max(0, subtotal - couponDiscountAmount);
+  const grandTotal = Math.max(0, roundPrice(subtotal - couponDiscountAmount));
   const totalItemCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
 
   const applyCoupon = async (code) => {
@@ -577,7 +584,7 @@ export const CartProvider = ({ children }) => {
 
       if (res.data && res.data.valid) {
         setAppliedCoupon(res.data);
-        setCouponDiscountAmount(res.data.discountAmount);
+        setCouponDiscountAmount(roundPrice(res.data.discountAmount));
         showToast(res.data.message);
         return { success: true, message: res.data.message };
       }

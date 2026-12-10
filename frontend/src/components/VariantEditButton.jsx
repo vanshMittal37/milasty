@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Pencil, X, Check } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import ModalPortal from './ModalPortal';
+import { formatPrice } from '../utils/currency';
 
 /**
  * "Edit" link for a cart line whose product has more than one variant. Opens a picker so the
@@ -116,9 +117,9 @@ export default function VariantEditButton({ item, style = {} }) {
                     {isUnavailable && <div style={{ fontSize: '0.7rem', color: '#B91C1C', fontWeight: 600 }}>Temporarily Unavailable</div>}
                   </div>
                   <div style={{ textAlign: 'right', fontWeight: 800 }}>
-                    ₹{v.price}
+                    ₹{formatPrice(v.price)}
                     {showMrp && (
-                      <div style={{ fontSize: '0.7rem', color: '#A38C7A', fontWeight: 500, textDecoration: 'line-through' }}>₹{v.originalPrice}</div>
+                      <div style={{ fontSize: '0.7rem', color: '#A38C7A', fontWeight: 500, textDecoration: 'line-through' }}>₹{formatPrice(v.originalPrice)}</div>
                     )}
                   </div>
                 </button>

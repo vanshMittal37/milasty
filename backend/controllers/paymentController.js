@@ -13,6 +13,7 @@ import { triggerOrderNotificationAsync } from '../services/orderNotificationServ
 import { triggerEventAsync } from '../services/whatsappEventService.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { validateOrderItemsAvailability } from '../utils/productAvailability.js';
+import { roundMoney } from '../utils/money.js';
 
 // Payment sessions (keyed by razorpay_order_id): cart, address, totals and the selected shipping
 // rate captured before payment. Kept in memory for speed AND persisted in the Supabase
@@ -239,8 +240,9 @@ export const createPaymentSession = async (req, res) => {
         }
       }
 
-      const itemTotal = unitPrice * item.quantity;
-      subtotal += itemTotal;
+      const cleanUnitPrice = roundMoney(unitPrice);
+      const itemTotal = roundMoney(cleanUnitPrice * Number(item.quantity || 1));
+      subtotal = roundMoney(subtotal + itemTotal);
 
       const rawNote = item.customization_note || item.customizationNote || item.instruction || null;
       const cleanNote = rawNote ? String(rawNote).trim().slice(0, 300) : null;
@@ -251,7 +253,7 @@ export const createPaymentSession = async (req, res) => {
         product_image: item.image || item.product_image || (dbProduct ? (dbProduct.image_url || dbProduct.primary_image) : null) || null,
         variant_id: item.variantId || item.variant_id || (dbVariant ? dbVariant.id : null),
         variant_name: item.variantName || item.variant_name || item.variantWeight || item.variant_weight || (dbVariant ? (dbVariant.name || dbVariant.weight) : 'Standard Pack'),
-        unit_price: unitPrice,
+        unit_price: cleanUnitPrice,
         quantity: item.quantity,
         total_price: itemTotal,
         shipping_weight: itemShippingWeight != null ? itemShippingWeight : (dbProduct?.shipping_weight != null ? Number(dbProduct.shipping_weight) : null),
@@ -308,7 +310,7 @@ export const createPaymentSession = async (req, res) => {
 
     const chosenRate = shippingQuote.selectedRate; // cheapest valid rate — never chosen by the client
     const allRates = shippingQuote.rateList;
-    const courierFee = Number(chosenRate.total_charges);
+    const courierFee = roundMoney(chosenRate.total_charges);
     console.log(`[PAYMENT SESSION] Auto-selected "${chosenRate.service_name}" ₹${courierFee} (carrier_id="${chosenRate.carrier_id}" courier_id="${chosenRate.courier_id}" product_id="${chosenRate.product_id}") for ${finalPincode} @ ${packageWeightKg}kg`);
 
     // The customer must pay exactly what they were shown. If the rate moved, show the new amount first.
@@ -364,9 +366,9 @@ export const createPaymentSession = async (req, res) => {
               if (maxCap > 0 && calc > maxCap) {
                 calc = maxCap;
               }
-              discountAmount = Math.min(subtotal, calc);
+              discountAmount = roundMoney(Math.min(subtotal, calc));
             } else {
-              discountAmount = Math.min(subtotal, valNum);
+              discountAmount = roundMoney(Math.min(subtotal, valNum));
             }
           }
         }
@@ -375,7 +377,7 @@ export const createPaymentSession = async (req, res) => {
       }
     }
 
-    const grandTotal = Math.max(0, subtotal - discountAmount + deliveryFee);
+    const grandTotal = Math.max(0, roundMoney(subtotal - discountAmount + deliveryFee));
     const amountInPaise = Math.round(grandTotal * 100);
 
     // Server prices are authoritative. If they differ from what the checkout displayed (price change,

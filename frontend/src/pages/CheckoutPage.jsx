@@ -9,6 +9,7 @@ import ModalPortal from '../components/ModalPortal';
 import CustomizeItemModal from '../components/CustomizeItemModal';
 import AllIndiaDeliveryBadge from '../components/common/AllIndiaDeliveryBadge';
 import VariantEditButton from '../components/VariantEditButton';
+import { formatPrice, roundPrice } from '../utils/currency';
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
@@ -281,11 +282,11 @@ export default function CheckoutPage() {
   };
 
   // Order total = products - discount + delivery (the server recalculates and is authoritative)
-  const eligibleSubtotal = Math.max(0, subtotal - couponDiscountAmount);
+  const eligibleSubtotal = Math.max(0, roundPrice(subtotal - couponDiscountAmount));
   // Free delivery offer (Coupons tab) waives the courier charge; the server applies the same rule
-  const effectiveDeliveryFee = isFreeDelivery ? 0 : dynamicShippingFee;
+  const effectiveDeliveryFee = isFreeDelivery ? 0 : roundPrice(dynamicShippingFee);
 
-  const effectiveGrandTotal = serverGrandTotal ?? (eligibleSubtotal + effectiveDeliveryFee);
+  const effectiveGrandTotal = serverGrandTotal !== null ? roundPrice(serverGrandTotal) : roundPrice(eligibleSubtotal + effectiveDeliveryFee);
   const canPay = Boolean(shippingQuote) && !fetchingShippingFee && !hasUnavailableItems;
 
   if (cartItems.length === 0) {
@@ -998,7 +999,7 @@ export default function CheckoutPage() {
                         </div>
                       </div>
                       <span style={{ fontWeight: '900', color: '#2B140B', fontSize: '1.05rem', flexShrink: 0 }}>
-                        ₹{item.totalPrice}
+                        ₹{formatPrice(item.totalPrice ?? (Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 1)))}
                       </span>
                     </div>
 
@@ -1059,7 +1060,7 @@ export default function CheckoutPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', padding: '1.25rem 0 0.75rem', borderBottom: '1px solid #E4D1B7', fontSize: '0.9rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#5A3422' }}>
                   <span>Products</span>
-                  <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{subtotal}</span>
+                  <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{formatPrice(subtotal)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#5A3422' }}>
                   <span>Delivery</span>
@@ -1068,7 +1069,7 @@ export default function CheckoutPage() {
                   ) : shippingQuote && isFreeDelivery ? (
                     <span style={{ fontWeight: '800', color: '#2F6B3A' }}>FREE</span>
                   ) : shippingQuote ? (
-                    <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{dynamicShippingFee}</span>
+                    <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{formatPrice(dynamicShippingFee)}</span>
                   ) : (
                     <span style={{ color: '#A38C7A', fontSize: '0.82rem' }}>
                       {/^\d{6}$/.test(String(formData.pincode || '').trim()) ? 'Unavailable' : 'Enter pincode'}
@@ -1078,7 +1079,7 @@ export default function CheckoutPage() {
                 {couponDiscountAmount > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: '#2F6B3A', fontWeight: '700' }}>
                     <span>Discount</span>
-                    <span>-₹{couponDiscountAmount}</span>
+                    <span>-₹{formatPrice(couponDiscountAmount)}</span>
                   </div>
                 )}
                 {!fetchingShippingFee && rateError && (
@@ -1089,7 +1090,7 @@ export default function CheckoutPage() {
               {/* Grand Total */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1.5rem 0 1.25rem' }}>
                 <span style={{ fontSize: '1.15rem', fontWeight: '850', color: '#2B140B' }}>Total</span>
-                <span style={{ fontSize: '1.5rem', fontWeight: '900', color: '#2B140B' }}>₹{effectiveGrandTotal}</span>
+                <span style={{ fontSize: '1.5rem', fontWeight: '900', color: '#2B140B' }}>₹{formatPrice(effectiveGrandTotal)}</span>
               </div>
 
               {errorMessage && (
@@ -1160,7 +1161,7 @@ export default function CheckoutPage() {
                 ) : (
                   <>
                     <Lock size={16} />
-                    <span>Pay ₹{effectiveGrandTotal} Securely</span>
+                    <span>Pay ₹{formatPrice(effectiveGrandTotal)} Securely</span>
                   </>
                 )}
               </button>

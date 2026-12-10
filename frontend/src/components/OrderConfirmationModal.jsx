@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ShieldCheck, ExternalLink, X } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import api from '../api/axios';
+import { formatPrice, roundPrice } from '../utils/currency';
 
 export default function OrderConfirmationModal({ formData, onClose }) {
   const { cartItems, subtotal, deliveryFee, totalAmount, clearCart, setIsCartOpen } = useCart();
@@ -16,9 +17,9 @@ export default function OrderConfirmationModal({ formData, onClose }) {
         address: formData.address,
         pincode: formData.pincode,
         items: cartItems,
-        subtotal,
-        deliveryFee,
-        totalAmount,
+        subtotal: roundPrice(subtotal),
+        deliveryFee: roundPrice(deliveryFee),
+        totalAmount: roundPrice(totalAmount),
       };
 
       const res = await api.post('/orders', payload);
@@ -40,9 +41,9 @@ export default function OrderConfirmationModal({ formData, onClose }) {
       // Fallback direct WhatsApp redirect
       let message = `*NEW ORDER - MILASTY RITUAL BASKET*\n\n`;
       cartItems.forEach((item, index) => {
-        message += `${index + 1}. ${item.title} (${item.variantName || 'Pack'}) x ${item.quantity} = ₹${item.totalPrice}\n`;
+        message += `${index + 1}. ${item.title} (${item.variantName || 'Pack'}) x ${item.quantity} = ₹${formatPrice(item.totalPrice ?? (Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 1)))}\n`;
       });
-      message += `\n*Total:* ₹${totalAmount}\n*Name:* ${formData.customerName}\n*Phone:* ${formData.phone}\n*Address:* ${formData.address}, Pincode: ${formData.pincode}`;
+      message += `\n*Total:* ₹${formatPrice(totalAmount)}\n*Name:* ${formData.customerName}\n*Phone:* ${formData.phone}\n*Address:* ${formData.address}, Pincode: ${formData.pincode}`;
 
       const whatsappUrl = `https://api.whatsapp.com/send/?phone=918927142056&text=${encodeURIComponent(message)}`;
       clearCart();

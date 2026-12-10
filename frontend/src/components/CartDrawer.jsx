@@ -9,6 +9,7 @@ import CustomizeItemModal from './CustomizeItemModal';
 import AllIndiaDeliveryBadge from './common/AllIndiaDeliveryBadge';
 import FreeDeliveryProgress from './common/FreeDeliveryProgress';
 import VariantEditButton from './VariantEditButton';
+import { formatPrice, roundPrice } from '../utils/currency';
 
 export default function CartDrawer() {
   const navigate = useNavigate();
@@ -151,10 +152,10 @@ export default function CartDrawer() {
 
   const totalItemCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
 
-  const eligibleSubtotal = Math.max(0, subtotal - couponDiscountAmount);
+  const eligibleSubtotal = Math.max(0, roundPrice(subtotal - couponDiscountAmount));
   const deliveryCalc = calculateDeliveryFee(eligibleSubtotal);
-  const deliveryCharge = deliveryCalc.fee;
-  const totalAmount = eligibleSubtotal + deliveryCharge;
+  const deliveryCharge = roundPrice(deliveryCalc.fee);
+  const totalAmount = roundPrice(eligibleSubtotal + deliveryCharge);
 
   const handleCheckPinSubmit = async (e) => {
     if (e) e.preventDefault();
@@ -328,7 +329,8 @@ export default function CartDrawer() {
               <div className="cart-drawer-items" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 {cartItems.map((item, idx) => {
                   const itemKey = item.cartItemId || item.key || item._id || item.id || `cart_item_${idx}`;
-                  const unitPrice = item.unitPrice !== undefined ? item.unitPrice : (item.price || 0);
+                  const unitPrice = roundPrice(item.unitPrice !== undefined ? item.unitPrice : (item.price || 0));
+                  const lineTotal = roundPrice(item.totalPrice ?? (unitPrice * Number(item.quantity || 1)));
                   const displayVariant =
                     item.variantName && item.variantName !== 'default' && item.variantName !== 'Standard Pack'
                       ? item.variantName
@@ -386,7 +388,7 @@ export default function CartDrawer() {
                             <VariantEditButton item={item} />
                           </div>
                         )}
-                        <div className="cart-drawer-unit-price" style={{ fontSize: '0.9rem', color: '#2A170F', fontWeight: '800', marginBottom: '0.5rem' }}>₹{unitPrice}</div>
+                        <div className="cart-drawer-unit-price" style={{ fontSize: '0.9rem', color: '#2A170F', fontWeight: '800', marginBottom: '0.5rem' }}>₹{formatPrice(unitPrice)}</div>
                         {/* Controls Row */}
                         <div className="cart-drawer-controls-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
                           <div className="cart-drawer-qty-box" style={{
@@ -407,7 +409,7 @@ export default function CartDrawer() {
                             </button>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            <div className="cart-drawer-line-price" style={{ fontWeight: '800', color: '#2A170F', fontSize: '1.02rem' }}>₹{item.totalPrice}</div>
+                            <div className="cart-drawer-line-price" style={{ fontWeight: '800', color: '#2A170F', fontSize: '1.02rem' }}>₹{formatPrice(lineTotal)}</div>
                             <button className="cart-drawer-remove-btn" onClick={() => handleRemoveItem(itemKey, item.title)} aria-label="Remove Item" title="Remove item"
                               style={{ background: 'rgba(239, 83, 80, 0.08)', border: '1px solid rgba(239, 83, 80, 0.2)', color: '#d32f2f', padding: '0.28rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '7px', transition: 'all 0.18s' }}>
                               <Trash2 size={13} />
@@ -502,7 +504,7 @@ export default function CartDrawer() {
                         <Check size={14} />
                         <span>{appliedCoupon.code} APPLIED</span>
                       </div>
-                      <div style={{ fontSize: '0.74rem', color: '#634B3B', marginTop: '0.2rem', fontWeight: '600' }}>You saved ₹{couponDiscountAmount}</div>
+                      <div style={{ fontSize: '0.74rem', color: '#634B3B', marginTop: '0.2rem', fontWeight: '600' }}>You saved ₹{formatPrice(couponDiscountAmount)}</div>
                     </div>
                     <button onClick={removeCoupon} style={{ background: 'none', border: 'none', color: '#d32f2f', fontSize: '0.76rem', fontWeight: '800', cursor: 'pointer' }}>Remove</button>
                   </div>
@@ -542,7 +544,7 @@ export default function CartDrawer() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                       {availableCoupons.map((coupon) => {
                         const isEligible = subtotal >= (coupon.minOrderAmount || 0);
-                        const diff = (coupon.minOrderAmount || 0) - subtotal;
+                        const diff = roundPrice((coupon.minOrderAmount || 0) - subtotal);
                         return (
                           <div key={coupon.id || coupon.code} style={{
                             padding: '0.6rem 0.75rem', borderRadius: '10px',
@@ -602,12 +604,12 @@ export default function CartDrawer() {
             <div className="cart-drawer-summary" style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '1.1rem', fontSize: '0.88rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#634B3B' }}>
                 <span>Subtotal</span>
-                <span style={{ fontWeight: '800', color: '#2A170F' }}>₹{subtotal}</span>
+                <span style={{ fontWeight: '800', color: '#2A170F' }}>₹{formatPrice(subtotal)}</span>
               </div>
               {appliedCoupon && couponDiscountAmount > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#2F6B3A', fontWeight: '700' }}>
                   <span>Coupon ({appliedCoupon.code})</span>
-                  <span>-₹{couponDiscountAmount}</span>
+                  <span>-₹{formatPrice(couponDiscountAmount)}</span>
                 </div>
               )}
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#634B3B' }}>
@@ -622,7 +624,7 @@ export default function CartDrawer() {
               </div>
               <div className="cart-drawer-total-row" style={{ display: 'flex', justifyContent: 'space-between', fontWeight: '900', fontSize: '1.25rem', color: '#2A170F', paddingTop: '0.65rem', marginTop: '0.15rem', borderTop: '1px solid rgba(120, 75, 40, 0.14)' }}>
                 <span>Item Total</span>
-                <span>₹{eligibleSubtotal}</span>
+                <span>₹{formatPrice(eligibleSubtotal)}</span>
               </div>
             </div>
 

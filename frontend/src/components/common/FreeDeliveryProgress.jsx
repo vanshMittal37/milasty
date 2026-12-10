@@ -1,6 +1,7 @@
 import React from 'react';
 import { Truck, Check } from 'lucide-react';
 import { useCart } from '../../context/CartContext';
+import { formatPrice } from '../../utils/currency';
 
 /**
  * "Add ₹X more for FREE delivery" progress bar, driven by the free delivery offer
@@ -31,7 +32,7 @@ export default function FreeDeliveryProgress({ style = {}, className = '' }) {
         {isFreeDelivery ? (
           <span>Yay! You&apos;ve unlocked <strong>FREE delivery</strong></span>
         ) : (
-          <span>Add <strong style={{ color: '#2F6B3A' }}>₹{amountForFreeDelivery}</strong> more to get <strong>FREE delivery</strong></span>
+          <span>Add <strong style={{ color: '#2F6B3A' }}>₹{formatPrice(amountForFreeDelivery)}</strong> more to get <strong>FREE delivery</strong></span>
         )}
       </div>
       <div className="free-delivery-track" style={{ height: '6px', borderRadius: '999px', background: 'rgba(120, 75, 40, 0.12)', overflow: 'hidden' }}>
@@ -39,7 +40,7 @@ export default function FreeDeliveryProgress({ style = {}, className = '' }) {
       </div>
       {!isFreeDelivery && (
         <div className="free-delivery-sub" style={{ fontSize: '0.7rem', color: '#806B59', fontWeight: '600' }}>
-          Free delivery on orders of ₹{freeDeliveryThreshold} or more
+          Free delivery on orders of ₹{formatPrice(freeDeliveryThreshold)} or more
         </div>
       )}
     </div>

@@ -5,6 +5,7 @@ import api from '../api/axios';
 import OrderItemImage from '../components/OrderItemImage';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime } from '../utils/orderDateTime';
+import { formatPrice } from '../utils/currency';
 
 export default function OrderHistoryPage() {
   const navigate = useNavigate();
@@ -382,7 +383,7 @@ export default function OrderHistoryPage() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem' }}>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.68rem', color: T.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: '600' }}>Total</div>
-                        <div style={{ fontSize: '1.25rem', fontWeight: '900', color: T.textPrimary }}>₹{order.totalAmount || order.grandTotal || 0}</div>
+                        <div style={{ fontSize: '1.25rem', fontWeight: '900', color: T.textPrimary }}>₹{formatPrice(order.totalAmount || order.grandTotal || 0)}</div>
                       </div>
                       <Link to={`/account/orders/${order.id || order._id || order.orderId}`} style={{
                         padding: '0.6rem 1.15rem', fontSize: '0.82rem', borderRadius: '10px',

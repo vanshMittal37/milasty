@@ -4,6 +4,7 @@ import { CheckCircle2, XCircle, ArrowRight, Truck, ShieldCheck, Navigation, Cale
 import api from '../api/axios';
 import EstimatedDeliveryCard from '../components/EstimatedDeliveryCard';
 import { formatDateOnly, formatTimeOnly, formatDateTime, estimatedDeliveryFrom } from '../utils/orderDateTime';
+import { formatPrice } from '../utils/currency';
 
 export default function OrderSuccessPage() {
   const { orderId } = useParams();
@@ -269,12 +270,12 @@ export default function OrderSuccessPage() {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #E4D1B7', paddingBottom: '0.65rem', fontSize: '0.9rem' }}>
                   <span style={{ color: '#6B584C', fontWeight: '600' }}>Delivery:</span>
-                  <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{order.deliveryFee || 0}</span>
+                  <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{formatPrice(order.deliveryFee || 0)}</span>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '0.4rem', fontSize: '1.1rem', fontWeight: '900', color: '#2B140B' }}>
                   <span>Total Amount Paid:</span>
-                  <span>₹{order.totalAmount || order.grandTotal || 0}</span>
+                  <span>₹{formatPrice(order.totalAmount || order.grandTotal || 0)}</span>
                 </div>
 
                 {/* YOUR ORDER ITEMS LIST WITH PER-PRODUCT INSTRUCTION */}
@@ -300,7 +301,7 @@ export default function OrderSuccessPage() {
                                   Qty: {qty} • {vName}
                                 </span>
                               </div>
-                              <span style={{ fontWeight: '800', color: '#2B140B', fontSize: '0.95rem' }}>₹{price}</span>
+                              <span style={{ fontWeight: '800', color: '#2B140B', fontSize: '0.95rem' }}>₹{formatPrice(price)}</span>
                             </div>
                             {note && (
                               <div style={{ marginTop: '0.5rem', paddingTop: '0.4rem', borderTop: '1px dashed #E4D1B7', fontSize: '0.78rem', color: '#2F6B3A' }}>

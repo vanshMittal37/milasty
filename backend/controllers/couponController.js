@@ -1,4 +1,5 @@
 import { supabase } from '../config/supabase.js';
+import { roundMoney } from '../utils/money.js';
 
 export const FREE_DELIVERY_TYPE = 'free_delivery';
 
@@ -142,9 +143,9 @@ export const validateCoupon = async (req, res) => {
       if (maxCap > 0 && calc > maxCap) {
         calc = maxCap;
       }
-      discountAmount = Math.min(subtotalNum, calc);
+      discountAmount = roundMoney(Math.min(subtotalNum, calc));
     } else {
-      discountAmount = Math.min(subtotalNum, valueNum);
+      discountAmount = roundMoney(Math.min(subtotalNum, valueNum));
     }
 
     return res.json({

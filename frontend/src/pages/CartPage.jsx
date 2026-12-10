@@ -8,6 +8,7 @@ import CustomizeItemModal from '../components/CustomizeItemModal';
 import AllIndiaDeliveryBadge from '../components/common/AllIndiaDeliveryBadge';
 import FreeDeliveryProgress from '../components/common/FreeDeliveryProgress';
 import VariantEditButton from '../components/VariantEditButton';
+import { formatPrice, roundPrice } from '../utils/currency';
 
 export default function CartPage() {
   const navigate = useNavigate();
@@ -35,11 +36,11 @@ export default function CartPage() {
   const [couponStatus, setCouponStatus] = useState(null);
   const [editingCustomizationItem, setEditingCustomizationItem] = useState(null);
 
-  const eligibleSubtotal = Math.max(0, subtotal - couponDiscountAmount);
+  const eligibleSubtotal = Math.max(0, roundPrice(subtotal - couponDiscountAmount));
   const deliveryCalc = calculateDeliveryFee(eligibleSubtotal);
-  const effectiveDeliveryFee = deliveryCalc.fee;
+  const effectiveDeliveryFee = roundPrice(deliveryCalc.fee);
 
-  const effectiveGrandTotal = eligibleSubtotal + effectiveDeliveryFee;
+  const effectiveGrandTotal = roundPrice(eligibleSubtotal + effectiveDeliveryFee);
 
   const handleApplyCoupon = async (e) => {
     e.preventDefault();
@@ -240,7 +241,7 @@ export default function CartPage() {
                   </div>
 
                   <div style={{ textAlign: 'right', fontWeight: '900', fontSize: '1.2rem', color: '#2B140B', flexShrink: 0 }}>
-                    ₹{item.totalPrice}
+                    ₹{formatPrice(item.totalPrice ?? (Number(item.unitPrice ?? item.price ?? 0) * Number(item.quantity || 1)))}
                   </div>
                 </div>
                 );
@@ -315,12 +316,12 @@ export default function CartPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', fontSize: '0.93rem', color: '#6B584C', borderBottom: '1.5px solid #E4D1B7', paddingBottom: '1rem', marginBottom: '1rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>Subtotal</span>
-                  <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{subtotal}</span>
+                  <span style={{ fontWeight: '700', color: '#2B140B' }}>₹{formatPrice(subtotal)}</span>
                 </div>
                 {couponDiscountAmount > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: '#2F6B3A', fontWeight: '700' }}>
                     <span>Coupon Discount</span>
-                    <span>-₹{couponDiscountAmount}</span>
+                    <span>-₹{formatPrice(couponDiscountAmount)}</span>
                   </div>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -337,7 +338,7 @@ export default function CartPage() {
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: '900', fontSize: '1.35rem', color: '#2B140B', marginBottom: '1.5rem' }}>
                 <span>Item Total</span>
-                <span>₹{eligibleSubtotal}</span>
+                <span>₹{formatPrice(eligibleSubtotal)}</span>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', backgroundColor: '#EAEFE5', padding: '0.65rem 0.9rem', borderRadius: '10px', marginBottom: '1.25rem', fontSize: '0.82rem', color: '#2F6B3A', fontWeight: '600' }}>

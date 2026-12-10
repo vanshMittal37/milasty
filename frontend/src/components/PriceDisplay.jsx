@@ -1,4 +1,5 @@
 import React from 'react';
+import { roundPrice, formatPrice } from '../utils/currency';
 
 export default function PriceDisplay({
   price,
@@ -12,8 +13,8 @@ export default function PriceDisplay({
   prefix = '',
   showBadge = true,
 }) {
-  const currentPrice = Number(price || 0);
-  const origPrice = Number(originalPrice || 0);
+  const currentPrice = roundPrice(price);
+  const origPrice = roundPrice(originalPrice);
   const hasDiscount = origPrice > currentPrice;
 
   const fontSizes = {
@@ -29,9 +30,9 @@ export default function PriceDisplay({
     if (discountType === 'percentage' && Number(discountValue) > 0) return `${discountValue}% OFF`;
     if (discountType === 'fixed' && Number(discountValue) > 0) return `₹${discountValue} OFF`;
     if (hasDiscount && origPrice > 0) {
-      const diff = origPrice - currentPrice;
+      const diff = roundPrice(origPrice - currentPrice);
       const pct = Math.round((diff / origPrice) * 100);
-      return pct > 0 ? `${pct}% OFF` : `₹${diff} OFF`;
+      return pct > 0 ? `${pct}% OFF` : `₹${formatPrice(diff)} OFF`;
     }
     return null;
   })();
