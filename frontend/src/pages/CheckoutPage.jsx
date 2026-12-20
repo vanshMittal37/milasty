@@ -435,7 +435,12 @@ export default function CheckoutPage() {
             navigate(`/order-success/${checkRes.data.orderId}`);
             return;
           }
-          if (checkRes.data?.status === 'paid' || checkRes.data?.status === 'created') {
+          if (
+            checkRes.data?.paymentCaptured === true ||
+            checkRes.data?.status === 'paid' ||
+            checkRes.data?.status === 'created' ||
+            checkRes.data?.status === 'captured_pending'
+          ) {
             setErrorMessage(
               `Your previous payment (ref: ${pendingPaymentRef}) is still being checked. Please wait and do not pay again. If amount was debited, contact our helpline.`
             );
@@ -579,19 +584,19 @@ export default function CheckoutPage() {
               }
             } catch {}
             const isBadSig = err.response?.status === 400 && err.response?.data?.code === 'INVALID_PAYMENT_SIGNATURE';
-            const isVerifiedPending = err.response?.data?.paymentVerified === true;
+            const isCaptureVerified = err.response?.data?.paymentCaptured === true;
             if (isBadSig) {
               try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
               setPendingPaymentRef(null);
               setErrorMessage('Error verifying payment signature. If amount was debited, contact our helpline.');
-            } else if (isVerifiedPending) {
+            } else if (isCaptureVerified) {
               setPendingPaymentRef(rzpRef);
               setErrorMessage(
                 err.response?.data?.message ||
                 `Your payment was received, but order confirmation is still finalizing. Please do not pay again. If amount was debited, contact our helpline (ref: ${rzpRef}).`
               );
             } else {
-              // Generic network error or unknown payment status — never claim "payment received" unverified
+              // Generic network error or HMAC-only/unknown capture status — never claim "payment received" unverified
               setPendingPaymentRef(rzpRef);
               setErrorMessage(
                 `We are still checking your payment status. Please do not pay again yet. If amount was debited, contact our helpline (ref: ${rzpRef}).`

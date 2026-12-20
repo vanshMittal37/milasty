@@ -654,7 +654,10 @@ export const createRazorpayOrder = createPaymentSession;
 const activeFinalizations = new Set();
 
 // Historical orders whose recovery must remain strictly silent across every finalization path
-export const SILENT_RECOVERY_RAZORPAY_ORDERS = new Set(['order_UDxBhTm7btYt2E']);
+export const SILENT_RECOVERY_RAZORPAY_ORDERS = new Set([
+  'order_UDxBhTm7btYt2E',
+  'order_UEEH6xfkolZuYV',
+]);
 
 /**
  * Deterministic line_key per cart item so database unique indexes block duplicate order_items lines
@@ -772,6 +775,7 @@ export const finalizeOrderFromPayment = async ({
       suppressNotifications ||
       session?.suppressNotifications ||
       session?.silentRecovery ||
+      session?.audit_correction?.silent_recovery === true ||
       (cleanRzpOrderId && SILENT_RECOVERY_RAZORPAY_ORDERS.has(cleanRzpOrderId))
     );
 
@@ -1413,10 +1417,12 @@ export const verifyRazorpayPayment = async (req, res) => {
       return res.status(500).json({
         success: false,
         code: 'ORDER_FINALIZATION_PENDING',
-        paymentVerified: true,
+        signatureVerified: true,
+        paymentCaptured: false,
+        paymentVerified: false,
         razorpayOrderId: rzpOrderId,
         razorpayPaymentId: razorpay_payment_id,
-        message: `Your payment was received, but we are still confirming your order. Please do not pay again. If amount was debited, contact our helpline with reference ${rzpOrderId}.`,
+        message: `We are still checking your payment status and confirming your order. Please do not pay again yet. If amount was debited, contact our helpline with reference ${rzpOrderId}.`,
         error: finalizeErr.message,
       });
     }

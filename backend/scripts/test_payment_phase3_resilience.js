@@ -716,10 +716,13 @@ await test('resolveCanonicalCartItems canonicalizes unambiguous stale variants, 
   assert.equal(rNoVar.validatedItems[0].unit_price, 150);
   assert.equal(rNoVar.subtotal, 300);
 
-  // (h) Verify frontend distinguishes signature error, verified pending finalization, and generic checking state
+  // (h) Verify frontend distinguishes signature error, capture-verified pending, and generic checking state
   const chkSrc = fs.readFileSync(path.join(frontendRoot, 'src/pages/CheckoutPage.jsx'), 'utf8');
-  assert.ok(chkSrc.includes('INVALID_PAYMENT_SIGNATURE') && chkSrc.includes('paymentVerified === true') && chkSrc.includes('still checking your payment status'));
-  assert.ok(chkSrc.includes('pendingPaymentRef') && chkSrc.includes('Do not pay again'.replace('D', 'd')));
+  assert.ok(chkSrc.includes('INVALID_PAYMENT_SIGNATURE') && chkSrc.includes('paymentCaptured === true') && chkSrc.includes('still checking your payment status'));
+  assert.ok(chkSrc.includes('pendingPaymentRef') && chkSrc.includes('do not pay again'));
+  const pcSrc = fs.readFileSync(path.join(backendRoot, 'controllers/paymentController.js'), 'utf8');
+  assert.ok(pcSrc.includes("'order_UEEH6xfkolZuYV'") && pcSrc.includes('audit_correction?.silent_recovery === true'));
+  assert.ok(pcSrc.includes('signatureVerified: true') && pcSrc.includes('paymentCaptured: false'));
 });
 
 console.log(`\nPhase 3 resilience verification summary: ${passed}/${total} passed`);
