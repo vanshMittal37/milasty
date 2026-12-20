@@ -226,7 +226,7 @@ async function runTests() {
   const checkoutSrc = fs.readFileSync(path.join(frontendRoot, 'src', 'pages', 'CheckoutPage.jsx'), 'utf8');
 
   // Verify cart clearing occurs strictly after backend confirms orderId
-  const verifyBlock = checkoutSrc.substring(checkoutSrc.indexOf('/payments/verify'), checkoutSrc.indexOf('/payments/verify') + 1200);
+  const verifyBlock = checkoutSrc.substring(checkoutSrc.indexOf('/payments/verify'), checkoutSrc.indexOf('/payments/verify') + 2200);
   assert(
     verifyBlock.includes('clearCart()') && verifyBlock.includes('verifyRes.data.success'),
     'Cart clears ONLY after verifyRes.data.success is confirmed by backend'

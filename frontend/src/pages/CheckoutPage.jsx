@@ -174,6 +174,17 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
+  const [pendingPaymentRef, setPendingPaymentRef] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem('milasty_pending_payment');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (parsed?.razorpayOrderId && Date.now() - Number(parsed.createdAt || 0) < 30 * 60 * 1000) {
+        return parsed.razorpayOrderId;
+      }
+    } catch {}
+    return null;
+  });
 
   // Load Razorpay script dynamically
   useEffect(() => {
@@ -413,6 +424,36 @@ export default function CheckoutPage() {
     setErrorMessage('');
 
     try {
+      // Block duplicate payment attempts while a previous Razorpay payment is awaiting verification/finalization
+      if (pendingPaymentRef) {
+        try {
+          const checkRes = await api.get(`/payments/status/${encodeURIComponent(pendingPaymentRef)}`);
+          if (checkRes.data?.finalized && checkRes.data?.orderId) {
+            try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+            setPendingPaymentRef(null);
+            clearCart();
+            navigate(`/order-success/${checkRes.data.orderId}`);
+            return;
+          }
+          if (checkRes.data?.status === 'paid' || checkRes.data?.status === 'created') {
+            setErrorMessage(
+              `Your previous payment (ref: ${pendingPaymentRef}) is still being checked. Please wait and do not pay again. If amount was debited, contact our helpline.`
+            );
+            setLoading(false);
+            return;
+          }
+          // Terminal unpaid status (failed/cancelled/expired) — clear guard safely
+          try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+          setPendingPaymentRef(null);
+        } catch {
+          setErrorMessage(
+            `Checking status of your previous payment (ref: ${pendingPaymentRef}). Please do not pay again until verification completes.`
+          );
+          setLoading(false);
+          return;
+        }
+      }
+
       const checkoutPayload = {
         userId: user?.id || user?._id || null,
         customerName: formData.customerName,
@@ -463,9 +504,9 @@ export default function CheckoutPage() {
           setLoading(false);
           return;
         }
-        if (data?.code === 'ITEM_UNAVAILABLE') {
+        if (data?.code === 'ITEM_UNAVAILABLE' || data?.code === 'INVALID_VARIANT' || data?.code === 'INVALID_CART_ITEM') {
           await refreshCartAvailability(true);
-          setErrorMessage(data.message || 'One or more items in your cart are currently unavailable.');
+          setErrorMessage(data.message || 'One or more items in your cart need to be updated before checkout.');
           setLoading(false);
           return;
         }
@@ -519,22 +560,43 @@ export default function CheckoutPage() {
             });
             if (verifyRes.data.success) {
               try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+              setPendingPaymentRef(null);
               clearCart();
               navigate(`/order-success/${verifyRes.data.orderId}`);
               return;
             }
           } catch (err) {
             console.error('Razorpay payment verification failed on backend:', err);
+            const rzpRef = response.razorpay_order_id || razorpayOrderId;
             try {
-              const recoveredId = await pollOrderStatus(response.razorpay_order_id || razorpayOrderId);
+              const recoveredId = await pollOrderStatus(rzpRef);
               if (recoveredId) {
                 try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+                setPendingPaymentRef(null);
                 clearCart();
                 navigate(`/order-success/${recoveredId}`);
                 return;
               }
             } catch {}
-            setErrorMessage('Error verifying payment signature. If amount was debited, contact our helpline.');
+            const isBadSig = err.response?.status === 400 && err.response?.data?.code === 'INVALID_PAYMENT_SIGNATURE';
+            const isVerifiedPending = err.response?.data?.paymentVerified === true;
+            if (isBadSig) {
+              try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+              setPendingPaymentRef(null);
+              setErrorMessage('Error verifying payment signature. If amount was debited, contact our helpline.');
+            } else if (isVerifiedPending) {
+              setPendingPaymentRef(rzpRef);
+              setErrorMessage(
+                err.response?.data?.message ||
+                `Your payment was received, but order confirmation is still finalizing. Please do not pay again. If amount was debited, contact our helpline (ref: ${rzpRef}).`
+              );
+            } else {
+              // Generic network error or unknown payment status — never claim "payment received" unverified
+              setPendingPaymentRef(rzpRef);
+              setErrorMessage(
+                `We are still checking your payment status. Please do not pay again yet. If amount was debited, contact our helpline (ref: ${rzpRef}).`
+              );
+            }
             setLoading(false);
           }
         },
@@ -550,6 +612,7 @@ export default function CheckoutPage() {
           ondismiss: function () {
             console.warn('Razorpay checkout dismissed/cancelled by user');
             try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+            setPendingPaymentRef(null);
             api.post('/payments/cancel', { razorpay_order_id: razorpayOrderId }).catch(() => { });
             setErrorMessage('Payment was cancelled. Your order has not been placed. You can try again whenever you\'re ready.');
             setLoading(false);
@@ -565,6 +628,7 @@ export default function CheckoutPage() {
 
       try {
         sessionStorage.setItem('milasty_pending_payment', JSON.stringify({ razorpayOrderId, createdAt: Date.now() }));
+        setPendingPaymentRef(razorpayOrderId);
       } catch {}
 
       console.log('Opening Razorpay Checkout...');
@@ -572,6 +636,7 @@ export default function CheckoutPage() {
       rzp.on('payment.failed', function (response) {
         console.error('Razorpay payment failed:', response.error);
         try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+        setPendingPaymentRef(null);
         api.post('/payments/fail', { razorpay_order_id: razorpayOrderId }).catch(() => {});
         setErrorMessage(`Payment failed: ${response.error?.description || 'Unknown error'}. Please try again.`);
         setLoading(false);

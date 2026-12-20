@@ -625,4 +625,101 @@ await test('Migration 38 transactional RPC enforces pg_advisory_xact_lock, line_
   if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv; else delete process.env.NODE_ENV;
 });
 
+// 11. Permanent regression tests for resolveCanonicalCartItems (stale variant recovery, cross-product rejection, price authority, ambiguous match)
+await test('resolveCanonicalCartItems canonicalizes unambiguous stale variants, rejects cross-product/ambiguous/missing variants, and enforces DB prices', async () => {
+  const { resolveCanonicalCartItems } = await import('../controllers/paymentController.js');
+
+  const dbProducts = [
+    {
+      id: '78243744-26a8-4d8a-ae51-704f62735197',
+      title: 'Cardamom Bajra Cookies',
+      product_variants: [
+        { id: 'cbb0a4e6-5681-4186-bbf0-b7671b00206d', name: 'Trial Pack', weight: '70g', price: 99, shipping_weight: 100 },
+        { id: '4446eb33-b528-4728-9c6f-953623fb9628', name: 'Regular Pack', weight: '100g', price: 139, shipping_weight: 150 },
+      ],
+    },
+    {
+      id: '12597cf4-b361-4b55-bbe4-0b2665c014a8',
+      title: 'Coconut Jowar Cookies',
+      product_variants: [
+        { id: '97230ea0-998e-4955-8bda-b21776732c6f', name: 'Trial Pack', weight: '70g', price: 99, shipping_weight: 100 },
+        { id: '0f40de13-2629-487a-acff-78a1576a253c', name: 'Regular Pack', weight: '100g', price: 139, shipping_weight: 150 },
+      ],
+    },
+    {
+      id: 'prod_ambiguous',
+      title: 'Ambiguous Product',
+      product_variants: [
+        { id: 'v_dup_1', name: 'Pack', weight: '100g', price: 120 },
+        { id: 'v_dup_2', name: 'Pack', weight: '100g', price: 140 },
+      ],
+    },
+    {
+      id: 'prod_no_variants',
+      title: 'Simple Bake',
+      price: 150,
+      shipping_weight: 200,
+      product_variants: [],
+    },
+  ];
+
+  // (a) Stale deleted variant_id with exact unambiguous match resolves to canonical DB variant_id & authoritative price
+  const r1 = resolveCanonicalCartItems([
+    { productId: '78243744-26a8-4d8a-ae51-704f62735197', variantId: '7f47346e-7c11-46d9-a3c0-34d56f3d50be', variantName: '70g', quantity: 1, unitPrice: 1 },
+    { productId: '12597cf4-b361-4b55-bbe4-0b2665c014a8', variantId: '778850f1-3fae-4645-8ab4-6bf80d108b6e', variantName: '70g', quantity: 1, unitPrice: 1 },
+  ], dbProducts);
+  assert.equal(r1.validatedItems[0].variant_id, 'cbb0a4e6-5681-4186-bbf0-b7671b00206d');
+  assert.equal(r1.validatedItems[0].variant_name, 'Trial Pack');
+  assert.equal(r1.validatedItems[0].unit_price, 99);
+  assert.equal(r1.validatedItems[1].variant_id, '97230ea0-998e-4955-8bda-b21776732c6f');
+  assert.equal(r1.subtotal, 198);
+
+  // (b) Cross-product variant_id rejected explicitly
+  assert.throws(
+    () => resolveCanonicalCartItems([
+      { productId: '78243744-26a8-4d8a-ae51-704f62735197', variantId: '97230ea0-998e-4955-8bda-b21776732c6f', variantName: '70g', quantity: 1 },
+    ], dbProducts),
+    (e) => e.code === 'INVALID_VARIANT' && /does not belong to this product/i.test(e.message)
+  );
+
+  // (c) Unmatchable stale variant rejected before Razorpay order creation
+  assert.throws(
+    () => resolveCanonicalCartItems([
+      { productId: '78243744-26a8-4d8a-ae51-704f62735197', variantId: 'dead-variant-id', variantName: '500g Mega Pack', quantity: 1 },
+    ], dbProducts),
+    (e) => e.code === 'INVALID_VARIANT'
+  );
+
+  // (d) Ambiguous duplicate name/weight match rejected (never guesses)
+  assert.throws(
+    () => resolveCanonicalCartItems([
+      { productId: 'prod_ambiguous', variantId: 'stale-amb-id', variantName: '100g', quantity: 1 },
+    ], dbProducts),
+    (e) => e.code === 'INVALID_VARIANT'
+  );
+
+  // (e) Missing product rejected
+  assert.throws(
+    () => resolveCanonicalCartItems([{ productId: 'missing-prod', title: 'Ghost', quantity: 1 }], dbProducts),
+    (e) => e.code === 'INVALID_CART_ITEM'
+  );
+
+  // (f) Zero quantity rejected
+  assert.throws(
+    () => resolveCanonicalCartItems([{ productId: 'prod_no_variants', quantity: 0 }], dbProducts),
+    (e) => e.code === 'INVALID_CART_ITEM'
+  );
+
+  // (g) Product without variants uses authoritative DB price
+  const rNoVar = resolveCanonicalCartItems([{ productId: 'prod_no_variants', quantity: 2, unitPrice: 1 }], dbProducts);
+  assert.equal(rNoVar.validatedItems[0].variant_id, null);
+  assert.equal(rNoVar.validatedItems[0].unit_price, 150);
+  assert.equal(rNoVar.subtotal, 300);
+
+  // (h) Verify frontend distinguishes signature error, verified pending finalization, and generic checking state
+  const chkSrc = fs.readFileSync(path.join(frontendRoot, 'src/pages/CheckoutPage.jsx'), 'utf8');
+  assert.ok(chkSrc.includes('INVALID_PAYMENT_SIGNATURE') && chkSrc.includes('paymentVerified === true') && chkSrc.includes('still checking your payment status'));
+  assert.ok(chkSrc.includes('pendingPaymentRef') && chkSrc.includes('Do not pay again'.replace('D', 'd')));
+});
+
 console.log(`\nPhase 3 resilience verification summary: ${passed}/${total} passed`);

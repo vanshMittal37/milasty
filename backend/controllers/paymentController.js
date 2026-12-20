@@ -164,6 +164,123 @@ export const getDeliveryChargeForPincode = async (pincode, subtotal, items = [])
 };
 
 /**
+ * Authoritatively validates and canonicalizes cart items against database products/variants
+ * BEFORE creating a Razorpay payment order.
+ *
+ * - Rejects missing products, invalid quantities, and stale/unmatchable variants.
+ * - Rejects variant_id that belongs to a different product (never substitutes unrelated variants).
+ * - Always writes canonical dbVariant.id & DB unit_price (never preserves stale client variant_id).
+ */
+export function resolveCanonicalCartItems(items = [], dbProducts = []) {
+  const validatedItems = [];
+  let subtotal = 0;
+
+  // Build map of every known variant -> owning product_id so cross-product mismatches fail explicitly
+  const allVariantOwner = new Map();
+  for (const p of dbProducts || []) {
+    for (const v of p.product_variants || []) {
+      allVariantOwner.set(v.id, p.id);
+    }
+  }
+
+  for (const item of items || []) {
+    const targetId = item.productId || item.product_id;
+    const dbProduct = (dbProducts || []).find((p) => p.id === targetId || p.slug === targetId);
+    if (!dbProduct) {
+      const err = new Error(`Product "${item.title || targetId || 'unknown'}" is no longer available. Please remove it from your cart and try again.`);
+      err.code = 'INVALID_CART_ITEM';
+      err.status = 400;
+      throw err;
+    }
+
+    const qty = Number(item.quantity);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      const err = new Error(`Invalid quantity (${item.quantity}) for "${dbProduct.title}".`);
+      err.code = 'INVALID_CART_ITEM';
+      err.status = 400;
+      throw err;
+    }
+
+    const variants = Array.isArray(dbProduct.product_variants) ? dbProduct.product_variants : [];
+    const vId = item.variantId || item.variant_id || null;
+    const vName = String(item.variantName || item.variant_name || '').trim();
+    const vWeight = String(item.variantWeight || item.variant_weight || item.weight || '').trim();
+
+    let dbVariant = null;
+    if (variants.length > 0) {
+      // 1. Exact ID match strictly within this product
+      if (vId) {
+        dbVariant = variants.find((v) => v.id === vId) || null;
+        if (!dbVariant && allVariantOwner.has(vId) && allVariantOwner.get(vId) !== dbProduct.id) {
+          const err = new Error(`Selected pack option for "${dbProduct.title}" does not belong to this product. Please re-select it in your cart.`);
+          err.code = 'INVALID_VARIANT';
+          err.status = 400;
+          throw err;
+        }
+      }
+
+      // 2. If ID was stale/missing (e.g. product variant was recreated), require exact UNAMBIGUOUS name/weight match
+      if (!dbVariant && (vWeight || vName)) {
+        const lowerW = vWeight.toLowerCase();
+        const lowerN = vName.toLowerCase();
+        const exactMatches = variants.filter((v) => {
+          const vw = String(v.weight || '').trim().toLowerCase();
+          const vn = String(v.name || '').trim().toLowerCase();
+          return (lowerW && (vw === lowerW || vn === lowerW)) || (lowerN && (vn === lowerN || vw === lowerN));
+        });
+        if (exactMatches.length === 1) {
+          dbVariant = exactMatches[0];
+        }
+      }
+
+      if (!dbVariant) {
+        const err = new Error(`The selected pack "${vName || vWeight || 'variant'}" for "${dbProduct.title}" has been updated or is unavailable. Please refresh your cart and select a valid pack before paying.`);
+        err.code = 'INVALID_VARIANT';
+        err.status = 400;
+        throw err;
+      }
+    }
+
+    const rawPrice = dbVariant ? Number(dbVariant.price) : Number(dbProduct.price);
+    if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+      const err = new Error(`Authoritative price is missing for "${dbProduct.title}". Please contact support.`);
+      err.code = 'INVALID_CART_ITEM';
+      err.status = 400;
+      throw err;
+    }
+
+    const cleanUnitPrice = roundMoney(rawPrice);
+    const itemTotal = roundMoney(cleanUnitPrice * qty);
+    subtotal = roundMoney(subtotal + itemTotal);
+
+    const itemShippingWeight = dbVariant?.shipping_weight != null
+      ? Number(dbVariant.shipping_weight)
+      : (dbProduct.shipping_weight != null ? Number(dbProduct.shipping_weight) : null);
+
+    const rawNote = item.customization_note || item.customizationNote || item.instruction || null;
+    const cleanNote = rawNote ? String(rawNote).trim().slice(0, 300) : null;
+
+    validatedItems.push({
+      product_id: dbProduct.id,
+      product_title: dbProduct.title,
+      product_image: item.image || item.product_image || dbProduct.image_url || dbProduct.primary_image || null,
+      // Always use canonical database variant ID (never stale client variantId)
+      variant_id: dbVariant ? dbVariant.id : null,
+      variant_name: dbVariant
+        ? (dbVariant.name || dbVariant.weight || 'Standard Pack')
+        : (vName || vWeight || 'Standard Pack'),
+      unit_price: cleanUnitPrice,
+      quantity: qty,
+      total_price: itemTotal,
+      shipping_weight: itemShippingWeight,
+      customization_note: cleanNote || null,
+    });
+  }
+
+  return { validatedItems, subtotal };
+}
+
+/**
  * 1. CREATE PAYMENT SESSION & RAZORPAY ORDER (SERVER-SIDE SINGLE SOURCE OF TRUTH)
  * POST /api/payments/create-session
  */
@@ -267,54 +384,16 @@ export const createPaymentSession = async (req, res) => {
     }
 
     let subtotal = 0;
-    const validatedItems = [];
-
-    for (const item of items) {
-      const targetId = item.productId || item.product_id;
-      const dbProduct = dbProducts ? dbProducts.find((p) => p.id === targetId || p.slug === targetId) : null;
-      let unitPrice = Number(item.unit_price || item.unitPrice || 149);
-      let title = item.title || 'MILASTY Artisan Bake';
-      let dbVariant = null;
-      let itemShippingWeight = null;
-
-      if (dbProduct) {
-        title = dbProduct.title;
-        const vName = item.variantName || item.variant_name;
-        const vId = item.variantId || item.variant_id;
-        const vWeight = item.variantWeight || item.variant_weight;
-
-        dbVariant = (dbProduct.product_variants || []).find((v) => 
-          (vId && v.id === vId) || 
-          (vWeight && (v.weight === vWeight || v.name === vWeight)) || 
-          (vName && (v.name === vName || v.weight === vName))
-        );
-
-        if (dbVariant) {
-          unitPrice = Number(dbVariant.price);
-          itemShippingWeight = dbVariant.shipping_weight != null ? Number(dbVariant.shipping_weight) : null;
-        } else if (dbProduct) {
-          itemShippingWeight = dbProduct.shipping_weight != null ? Number(dbProduct.shipping_weight) : null;
-        }
-      }
-
-      const cleanUnitPrice = roundMoney(unitPrice);
-      const itemTotal = roundMoney(cleanUnitPrice * Number(item.quantity || 1));
-      subtotal = roundMoney(subtotal + itemTotal);
-
-      const rawNote = item.customization_note || item.customizationNote || item.instruction || null;
-      const cleanNote = rawNote ? String(rawNote).trim().slice(0, 300) : null;
-
-      validatedItems.push({
-        product_id: dbProduct ? dbProduct.id : null,
-        product_title: title,
-        product_image: item.image || item.product_image || (dbProduct ? (dbProduct.image_url || dbProduct.primary_image) : null) || null,
-        variant_id: item.variantId || item.variant_id || (dbVariant ? dbVariant.id : null),
-        variant_name: item.variantName || item.variant_name || item.variantWeight || item.variant_weight || (dbVariant ? (dbVariant.name || dbVariant.weight) : 'Standard Pack'),
-        unit_price: cleanUnitPrice,
-        quantity: item.quantity,
-        total_price: itemTotal,
-        shipping_weight: itemShippingWeight != null ? itemShippingWeight : (dbProduct?.shipping_weight != null ? Number(dbProduct.shipping_weight) : null),
-        customization_note: cleanNote || null,
+    let validatedItems = [];
+    try {
+      const resolved = resolveCanonicalCartItems(items, dbProducts || []);
+      validatedItems = resolved.validatedItems;
+      subtotal = resolved.subtotal;
+    } catch (cartErr) {
+      return res.status(cartErr.status || 400).json({
+        success: false,
+        code: cartErr.code || 'INVALID_VARIANT',
+        message: cartErr.message,
       });
     }
 
@@ -1311,17 +1390,36 @@ export const verifyRazorpayPayment = async (req, res) => {
     if (!signaturesMatch(generated_signature, razorpay_signature)) {
       // Never log the expected signature — it is a valid credential for this order/payment pair
       console.warn('[VERIFY] Invalid Razorpay signature for order', rzpOrderId, 'payment', razorpay_payment_id);
-      return res.status(400).json({ success: false, message: 'Invalid payment signature. Payment not verified.' });
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_PAYMENT_SIGNATURE',
+        paymentVerified: false,
+        message: 'Invalid payment signature. Payment not verified.',
+      });
     }
 
     // Finalize order into database (signature HMAC verifies payment_id belongs to rzpOrderId)
-    const order = await finalizeOrderFromPayment({
-      razorpay_order_id: rzpOrderId,
-      razorpay_payment_id,
-      paymentOrderId: rzpOrderId,
-      razorpay_signature,
-      source: 'verify',
-    });
+    let order;
+    try {
+      order = await finalizeOrderFromPayment({
+        razorpay_order_id: rzpOrderId,
+        razorpay_payment_id,
+        paymentOrderId: rzpOrderId,
+        razorpay_signature,
+        source: 'verify',
+      });
+    } catch (finalizeErr) {
+      console.error('[VERIFY] Signature verified, but order finalization is pending recovery:', rzpOrderId, finalizeErr.message);
+      return res.status(500).json({
+        success: false,
+        code: 'ORDER_FINALIZATION_PENDING',
+        paymentVerified: true,
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: razorpay_payment_id,
+        message: `Your payment was received, but we are still confirming your order. Please do not pay again. If amount was debited, contact our helpline with reference ${rzpOrderId}.`,
+        error: finalizeErr.message,
+      });
+    }
 
     return res.json({
       success: true,
