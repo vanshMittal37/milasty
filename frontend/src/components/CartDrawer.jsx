@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, CheckCircle2, XCircle, Lock, MapPin, Tag, Percent, Gift, Check, Calendar } from 'lucide-react';
+import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight, CheckCircle2, XCircle, Lock, MapPin, Tag, Percent, Gift, Check, Calendar, PauseCircle } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useDelivery } from '../context/DeliveryContext';
+import { useStoreAvailability } from '../context/StoreAvailabilityContext';
 import api from '../api/axios';
 import CustomizeItemModal from './CustomizeItemModal';
 import AllIndiaDeliveryBadge from './common/AllIndiaDeliveryBadge';
@@ -14,6 +15,7 @@ import { formatPrice, roundPrice } from '../utils/currency';
 export default function CartDrawer() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { ordersPaused, pauseMessage } = useStoreAvailability();
   const {
     cartItems,
     isCartOpen,
@@ -628,11 +630,38 @@ export default function CartDrawer() {
               </div>
             </div>
 
+            {ordersPaused && (
+              <div
+                role="status"
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.6rem',
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: '12px',
+                  backgroundColor: '#FFF7ED',
+                  border: '1px solid #FDBA74',
+                  color: '#9A3412',
+                  fontSize: '0.8rem',
+                  fontWeight: '600',
+                  lineHeight: 1.45,
+                  marginBottom: '0.85rem',
+                }}
+              >
+                <PauseCircle size={17} color="#C2410C" style={{ flexShrink: 0, marginTop: '1px' }} />
+                <span>{pauseMessage}</span>
+              </div>
+            )}
+
             {/* Proceed to Checkout CTA */}
             <button
               className="cart-drawer-checkout-btn"
-              disabled={hasUnavailableItems}
+              disabled={ordersPaused || hasUnavailableItems}
               onClick={() => {
+                if (ordersPaused) {
+                  showToast('Orders are temporarily paused.');
+                  return;
+                }
                 if (cartItems.length === 0) {
                   showToast('Your cart is empty.');
                   return;
@@ -650,16 +679,22 @@ export default function CartDrawer() {
               }}
               style={{
                 width: '100%', padding: '1.05rem', fontSize: '0.9rem',
-                backgroundColor: hasUnavailableItems ? '#9CA3AF' : '#2F6B3A',
+                backgroundColor: (ordersPaused || hasUnavailableItems) ? '#9CA3AF' : '#2F6B3A',
                 color: '#FFFFFF', border: 'none',
-                borderRadius: '999px', fontWeight: '800', cursor: hasUnavailableItems ? 'not-allowed' : 'pointer',
+                borderRadius: '999px', fontWeight: '800', cursor: (ordersPaused || hasUnavailableItems) ? 'not-allowed' : 'pointer',
                 display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.6rem',
                 textTransform: 'uppercase', letterSpacing: '0.1em',
-                boxShadow: hasUnavailableItems ? 'none' : '0 6px 20px rgba(47, 107, 58, 0.35)', transition: 'all 0.25s ease',
+                boxShadow: (ordersPaused || hasUnavailableItems) ? 'none' : '0 6px 20px rgba(47, 107, 58, 0.35)', transition: 'all 0.25s ease',
               }}
             >
-              <span>{hasUnavailableItems ? 'Remove Unavailable Items' : 'Proceed to Checkout'}</span>
-              {!hasUnavailableItems && <ArrowRight size={16} />}
+              <span>
+                {ordersPaused
+                  ? 'Orders Temporarily Paused'
+                  : hasUnavailableItems
+                  ? 'Remove Unavailable Items'
+                  : 'Proceed to Checkout'}
+              </span>
+              {!ordersPaused && !hasUnavailableItems && <ArrowRight size={16} />}
             </button>
 
             <div className="cart-drawer-meta">

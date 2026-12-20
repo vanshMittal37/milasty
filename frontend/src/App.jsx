@@ -6,6 +6,7 @@ import { CartProvider, useCart } from './context/CartContext';
 import { ToastProvider } from './context/ToastContext';
 import { CategoryProvider } from './context/CategoryContext';
 import { DeliveryProvider } from './context/DeliveryContext';
+import { StoreAvailabilityProvider } from './context/StoreAvailabilityContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import CartDrawer from './components/CartDrawer';
@@ -58,6 +59,7 @@ import AdminQuizManagement from './pages/admin/AdminQuizManagement';
 import AdminIngredients from './pages/admin/AdminIngredients';
 import AdminProductDiscovery from './pages/admin/AdminProductDiscovery';
 import AdminWhatsApp from './pages/admin/AdminWhatsApp';
+import AdminStoreAvailability from './pages/admin/AdminStoreAvailability';
 
 // Dedicated Customer Portal Layout
 import CustomerLayout from './layouts/CustomerLayout';
@@ -157,7 +159,8 @@ export default function App() {
             <CartProvider>
               <CategoryProvider>
                 <DeliveryProvider>
-                  <ScrollToTop />
+                  <StoreAvailabilityProvider>
+                    <ScrollToTop />
                   <Routes>
                     {/* Admin Separate Portal */}
                     <Route path="/admin/login" element={<AdminLoginPage />} />
@@ -182,6 +185,7 @@ export default function App() {
                       <Route path="honest-ingredients" element={<AdminIngredients />} />
                       <Route path="product-discovery" element={<AdminProductDiscovery />} />
                       <Route path="whatsapp" element={<AdminWhatsApp />} />
+                      <Route path="store-availability" element={<AdminStoreAvailability />} />
                     </Route>
 
                     {/* Customer Portal (Separate Shell, No Website Navbar) */}
@@ -227,6 +231,7 @@ export default function App() {
                       <Route path="/reset-password" element={<ResetPasswordPage />} />
                     </Route>
                   </Routes>
+                  </StoreAvailabilityProvider>
                 </DeliveryProvider>
               </CategoryProvider>
             </CartProvider>

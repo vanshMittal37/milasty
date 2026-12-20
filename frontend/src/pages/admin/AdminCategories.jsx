@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, Tags, RefreshCw, Upload, Image as ImageIcon, Edit3, ShieldAlert, CheckCircle, Package, Layers, X, Search, Check } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Plus, Trash2, Tags, RefreshCw, Upload, Image as ImageIcon, Edit3, ShieldAlert, CheckCircle, Package, Layers, X, Search, Check, GripVertical, ChevronUp, ChevronDown } from 'lucide-react';
 import api from '../../api/axios';
 import ConfirmationModal from '../../components/ConfirmationModal';
 import { useToast } from '../../context/ToastContext';
@@ -80,7 +80,80 @@ export default function AdminCategories() {
   // Delete State
   const [deleteTargetId, setDeleteTargetId] = useState(null);
 
+  // Drag-and-Drop Reorder State (matches AdminProductList pattern)
+  const [orderedCategories, setOrderedCategories] = useState([]);
+  const [dragIndex, setDragIndex] = useState(null);
+  const [overIndex, setOverIndex] = useState(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const touchFromRef = useRef(null);
+  const touchOverRef = useRef(null);
+
   const { toast } = useToast();
+
+  useEffect(() => {
+    setOrderedCategories(Array.isArray(categories) ? categories : []);
+  }, [categories]);
+
+  const canReorder = orderedCategories.length > 1;
+
+  const saveCategoryOrder = async (next, previous) => {
+    setSavingOrder(true);
+    try {
+      await api.put('/categories/admin/reorder', {
+        orderedIds: next.map((c) => c._id || c.id),
+      });
+      toast.success('Category order saved.');
+      refreshCategories();
+    } catch (err) {
+      setOrderedCategories(previous);
+      toast.error(err.response?.data?.message || 'Could not save category order.');
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  const moveCategory = (from, to) => {
+    if (!canReorder || savingOrder || from === to || from == null || to == null || to < 0 || to >= orderedCategories.length) return;
+    const previous = orderedCategories;
+    const next = [...orderedCategories];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setOrderedCategories(next);
+    saveCategoryOrder(next, previous);
+  };
+
+  const onTouchStartHandle = (index) => {
+    touchFromRef.current = index;
+    touchOverRef.current = index;
+    setDragIndex(index);
+    setOverIndex(index);
+  };
+
+  const onTouchMoveHandle = (e) => {
+    if (touchFromRef.current === null) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const el = document.elementFromPoint(touch.clientX, touch.clientY);
+    const row = el?.closest?.('[data-cat-index]');
+    if (!row) return;
+    const targetIdx = Number(row.getAttribute('data-cat-index'));
+    if (Number.isInteger(targetIdx) && targetIdx !== touchOverRef.current) {
+      touchOverRef.current = targetIdx;
+      setOverIndex(targetIdx);
+    }
+  };
+
+  const onTouchEndHandle = () => {
+    const from = touchFromRef.current;
+    const to = touchOverRef.current;
+    touchFromRef.current = null;
+    touchOverRef.current = null;
+    setDragIndex(null);
+    setOverIndex(null);
+    if (from !== null && to !== null && from !== to) {
+      moveCategory(from, to);
+    }
+  };
 
   // Load products list on mount
   useEffect(() => {
@@ -553,37 +626,88 @@ export default function AdminCategories() {
 
         {/* Right Column: Categories List */}
         <div className="admin-card">
-          <h3 style={{ fontSize: '1.1rem', fontFamily: 'var(--font-serif)', color: '#21150F', fontWeight: '800', marginBottom: '1.25rem', marginTop: 0 }}>
-            Active Store Collections
-          </h3>
+          <div style={{ marginBottom: '1.1rem' }}>
+            <h3 style={{ fontSize: '1.1rem', fontFamily: 'var(--font-serif)', color: '#21150F', fontWeight: '800', margin: 0 }}>
+              Active Store Collections
+            </h3>
+            {orderedCategories.length > 1 && (
+              <p style={{ color: '#665A52', fontSize: '0.74rem', margin: '0.3rem 0 0 0', fontWeight: '600' }}>
+                {savingOrder ? 'Saving category order…' : 'Drag ⋮⋮ (or use ↑ ↓) to reorder how collections appear across the store.'}
+              </p>
+            )}
+          </div>
 
-          {fetching ? (
+          {fetching && orderedCategories.length === 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '3rem 0', gap: '0.5rem' }}>
               <RefreshCw size={20} className="animate-spin" color="#C68A3A" />
               <span style={{ fontSize: '0.8rem', color: '#665A52', fontWeight: '600' }}>Fetching live database categories...</span>
             </div>
-          ) : categories.length > 0 ? (
+          ) : orderedCategories.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-              {categories.map((cat) => {
+              {orderedCategories.map((cat, index) => {
                 const img = cat.image_url || cat.image || 'https://images.unsplash.com/photo-1558961363-fa8fdf82db35?w=500';
                 const pCount = cat.productCount || 0;
                 const isActive = cat.is_active !== false;
+                const isDragging = dragIndex === index;
+                const isOver = overIndex === index && dragIndex !== null && dragIndex !== index;
 
                 return (
                   <div
                     key={cat._id || cat.id || cat.slug}
+                    data-cat-index={index}
+                    draggable={canReorder && !savingOrder}
+                    onDragStart={(e) => { setDragIndex(index); e.dataTransfer.effectAllowed = 'move'; }}
+                    onDragOver={(e) => { if (dragIndex !== null) { e.preventDefault(); setOverIndex(index); } }}
+                    onDrop={(e) => { e.preventDefault(); moveCategory(dragIndex, index); setDragIndex(null); setOverIndex(null); }}
+                    onDragEnd={() => { setDragIndex(null); setOverIndex(null); }}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       padding: '0.85rem 1rem',
                       borderRadius: '12px',
-                      backgroundColor: 'var(--admin-surface-elevated)',
-                      border: '1px solid rgba(231, 222, 213, 0.65)',
-                      gap: '0.85rem'
+                      backgroundColor: isOver ? 'rgba(198, 138, 58, 0.08)' : 'var(--admin-surface-elevated)',
+                      border: isOver ? '1.5px dashed #C68A3A' : '1px solid rgba(231, 222, 213, 0.65)',
+                      opacity: isDragging ? 0.5 : 1,
+                      gap: '0.65rem',
+                      transition: 'background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: 1, minWidth: 0 }}>
+                      {/* Drag handle + order index + arrow buttons */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
+                        <span
+                          title={canReorder ? 'Drag to reorder' : 'Add more categories to reorder'}
+                          onTouchStart={canReorder ? () => onTouchStartHandle(index) : undefined}
+                          onTouchMove={canReorder ? onTouchMoveHandle : undefined}
+                          onTouchEnd={canReorder ? onTouchEndHandle : undefined}
+                          style={{ cursor: canReorder && !savingOrder ? 'grab' : 'not-allowed', color: canReorder ? '#8A6A50' : '#C9BCB0', display: 'flex', touchAction: 'none', padding: '0.15rem' }}
+                        >
+                          <GripVertical size={16} />
+                        </span>
+                        <span style={{ fontWeight: '800', color: '#4A3B2E', fontSize: '0.76rem', minWidth: '1.1rem', textAlign: 'center' }}>{index + 1}</span>
+                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                          <button
+                            type="button"
+                            aria-label="Move category up"
+                            disabled={!canReorder || savingOrder || index === 0}
+                            onClick={() => moveCategory(index, index - 1)}
+                            style={{ background: 'none', border: 'none', padding: 0, cursor: (!canReorder || savingOrder || index === 0) ? 'not-allowed' : 'pointer', color: '#8A6A50', opacity: (!canReorder || index === 0) ? 0.3 : 1, display: 'flex' }}
+                          >
+                            <ChevronUp size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Move category down"
+                            disabled={!canReorder || savingOrder || index === orderedCategories.length - 1}
+                            onClick={() => moveCategory(index, index + 1)}
+                            style={{ background: 'none', border: 'none', padding: 0, cursor: (!canReorder || savingOrder || index === orderedCategories.length - 1) ? 'not-allowed' : 'pointer', color: '#8A6A50', opacity: (!canReorder || index === orderedCategories.length - 1) ? 0.3 : 1, display: 'flex' }}
+                          >
+                            <ChevronDown size={13} />
+                          </button>
+                        </div>
+                      </div>
+
                       {/* Thumbnail */}
                       <img 
                         src={img} 

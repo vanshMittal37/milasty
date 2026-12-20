@@ -10,6 +10,7 @@ import { triggerOrderNotificationAsync } from '../services/orderNotificationServ
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { validateOrderItemsAvailability } from '../utils/productAvailability.js';
 import { roundMoney } from '../utils/money.js';
+import { checkOrderAcceptance } from '../services/storeAvailabilityService.js';
 
 /**
  * A cancellation record means the order is cancelled, whatever the order row says (older releases
@@ -64,6 +65,18 @@ const CANONICAL_STATUS_MAP = {
  */
 export const createOrder = async (req, res) => {
   try {
+    // Enforce Store Pause Mode strictly on NEW order creation (COD & direct orders)
+    const availability = await checkOrderAcceptance();
+    if (!availability.allowed) {
+      return res.status(availability.status || 409).json({
+        success: false,
+        code: availability.code || 'STORE_ORDERS_PAUSED',
+        ordersPaused: Boolean(availability.ordersPaused),
+        pauseMessage: availability.pauseMessage,
+        message: availability.message,
+      });
+    }
+
     const {
       customerName,
       customerEmail,

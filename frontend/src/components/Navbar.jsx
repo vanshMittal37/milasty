@@ -5,6 +5,7 @@ import { ShoppingBag, Heart, User, Menu, X, ChevronDown, LogOut, ChevronRight, H
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { useAuth } from '../context/AuthContext';
+import { useStoreAvailability } from '../context/StoreAvailabilityContext';
 import Logo from './Logo';
 
 import ConfirmationModal from './ConfirmationModal';
@@ -21,6 +22,7 @@ export default function Navbar() {
   const { cartItems, totalItemCount, isCartOpen, setIsCartOpen, mobileNavOpen, setMobileNavOpen, openCart, openNav } = useCart();
   const { wishlistCount } = useWishlist();
   const { user, isAuthenticated, isAdmin, logout } = useAuth();
+  const { ordersPaused, pauseMessage } = useStoreAvailability();
   const { toast } = useToast();
   const location = useLocation();
 
@@ -140,12 +142,14 @@ export default function Navbar() {
           boxSizing: 'border-box'
         }}
       >
-        {/* Top Announcement Bar - Continuous Smooth Marquee (Only shown when coupons exist) */}
-        {promos && promos.length > 0 && (
+        {/* Top Announcement Bar - Store Pause Message takes priority; otherwise original coupon marquee */}
+        {(ordersPaused || (promos && promos.length > 0)) && (
           <div 
             className="announcement-bar"
+            role={ordersPaused ? 'status' : undefined}
+            aria-live={ordersPaused ? 'polite' : undefined}
             style={{ 
-              backgroundColor: '#1A0C05', 
+              backgroundColor: ordersPaused ? '#7C2D12' : '#1A0C05', 
               color: '#FCFAF6', 
               fontSize: '0.82rem', 
               padding: '0.55rem 0', 
@@ -159,27 +163,34 @@ export default function Navbar() {
             <div className="announcement-marquee-track">
               {[1, 2, 3, 4].map((i) => (
                 <div key={i} className="announcement-marquee-content">
-                  {promos.map((p, idx) => p.isFreeDelivery ? (
-                    <span key={idx} style={{ display: 'inline-flex', alignItems: 'center' }}>
-                      <span>{p.displayText}</span>
-                      <span style={{ margin: '0 1.5rem', opacity: 0.4 }}>•</span>
+                  {ordersPaused ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', fontWeight: '700' }}>
+                      <span>{pauseMessage}</span>
+                      <span style={{ margin: '0 2rem', opacity: 0.5 }}>•</span>
                     </span>
                   ) : (
-                    <span
-                      key={idx} 
-                      onClick={(e) => handleCopyCoupon(p.code, e)}
-                      style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
-                      title={`Click to copy code ${p.code}`}
-                    >
-                      {p.description ? (
-                        <span>{p.description}&nbsp;•&nbsp;</span>
-                      ) : null}
-                      <span>Use code&nbsp;</span>
-                      <strong style={{ color: '#b9cd94', textDecoration: 'underline' }}>{p.code}</strong>
-                      <span>&nbsp;for {p.discountText}{p.minOrderAmount > 0 ? ` on orders above ₹${p.minOrderAmount}` : ''}</span>
-                      <span style={{ margin: '0 1.5rem', opacity: 0.4 }}>•</span>
-                    </span>
-                  ))}
+                    promos.map((p, idx) => p.isFreeDelivery ? (
+                      <span key={idx} style={{ display: 'inline-flex', alignItems: 'center' }}>
+                        <span>{p.displayText}</span>
+                        <span style={{ margin: '0 1.5rem', opacity: 0.4 }}>•</span>
+                      </span>
+                    ) : (
+                      <span
+                        key={idx} 
+                        onClick={(e) => handleCopyCoupon(p.code, e)}
+                        style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                        title={`Click to copy code ${p.code}`}
+                      >
+                        {p.description ? (
+                          <span>{p.description}&nbsp;•&nbsp;</span>
+                        ) : null}
+                        <span>Use code&nbsp;</span>
+                        <strong style={{ color: '#b9cd94', textDecoration: 'underline' }}>{p.code}</strong>
+                        <span>&nbsp;for {p.discountText}{p.minOrderAmount > 0 ? ` on orders above ₹${p.minOrderAmount}` : ''}</span>
+                        <span style={{ margin: '0 1.5rem', opacity: 0.4 }}>•</span>
+                      </span>
+                    ))
+                  )}
                 </div>
               ))}
             </div>

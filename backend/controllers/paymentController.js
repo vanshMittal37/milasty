@@ -15,6 +15,7 @@ import { triggerEventAsync } from '../services/whatsappEventService.js';
 import { normalizeIndianMobile } from '../utils/phone.js';
 import { validateOrderItemsAvailability } from '../utils/productAvailability.js';
 import { roundMoney } from '../utils/money.js';
+import { checkOrderAcceptance } from '../services/storeAvailabilityService.js';
 
 // Payment sessions (keyed by razorpay_order_id): cart, address, totals and the selected shipping
 // rate captured before payment. Kept in memory for speed AND persisted in the Supabase
@@ -286,6 +287,18 @@ export function resolveCanonicalCartItems(items = [], dbProducts = []) {
  */
 export const createPaymentSession = async (req, res) => {
   try {
+    // Enforce Store Pause Mode strictly on NEW payment initiation (never on verify/webhooks/recovery)
+    const availability = await checkOrderAcceptance();
+    if (!availability.allowed) {
+      return res.status(availability.status || 409).json({
+        success: false,
+        code: availability.code || 'STORE_ORDERS_PAUSED',
+        ordersPaused: Boolean(availability.ordersPaused),
+        pauseMessage: availability.pauseMessage,
+        message: availability.message,
+      });
+    }
+
     const {
       customerName,
       customerEmail,

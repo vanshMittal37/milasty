@@ -26,6 +26,7 @@ import productDiscoveryRoutes from './routes/productDiscoveryRoutes.js';
 import shipratRoutes from './routes/shipratRoutes.js';
 import cancellationRoutes from './routes/cancellationRoutes.js';
 import adminWhatsAppRoutes from './routes/adminWhatsAppRoutes.js';
+import { publicStoreRouter, adminStoreRouter } from './routes/storeAvailabilityRoutes.js';
 import { supabase } from './config/supabase.js';
 import { sweepConfirmedOrders } from './controllers/orderController.js';
 import { sweepShippedOrders } from './controllers/shipratController.js';
@@ -112,6 +113,8 @@ app.use('/api/payments', paymentRoutes);
 app.post('/webhook/razorpay', handleRazorpayWebhook);
 app.use('/api/admin/cancellations', cancellationRoutes); // before /api/admin so userRoutes can't shadow it
 app.use('/api/admin/whatsapp', adminWhatsAppRoutes); // WhatsApp singleton management
+app.use('/api/admin/store', adminStoreRouter); // Store availability / pause mode (before /api/admin)
+app.use('/api/store', publicStoreRouter); // Public store availability endpoint
 app.use('/api/admin', userRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/delivery-charges', deliveryChargeRoutes);

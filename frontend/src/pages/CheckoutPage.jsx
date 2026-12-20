@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, CreditCard, Truck, CheckCircle2, XCircle, Lock, ShoppingBag, MapPin, Plus, Edit3, Check, X, AlertTriangle, Gift } from 'lucide-react';
+import { ShieldCheck, CreditCard, Truck, CheckCircle2, XCircle, Lock, ShoppingBag, MapPin, Plus, Edit3, Check, X, AlertTriangle, Gift, PauseCircle } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useDelivery } from '../context/DeliveryContext';
+import { useStoreAvailability } from '../context/StoreAvailabilityContext';
 import api from '../api/axios';
 import ModalPortal from '../components/ModalPortal';
 import CustomizeItemModal from '../components/CustomizeItemModal';
@@ -30,6 +31,12 @@ export default function CheckoutPage() {
   } = useCart();
   const { user, isAuthenticated, addAddress, updateAddress } = useAuth();
   const { deliveryInfo, checkPincode } = useDelivery();
+  const {
+    ordersPaused,
+    pauseMessage,
+    refreshAvailability,
+    applyServerAvailability,
+  } = useStoreAvailability();
 
   const savedAddresses = user?.addresses || [];
 
@@ -233,10 +240,11 @@ export default function CheckoutPage() {
     }
   }, []);
 
-  // Revalidate cart availability against live backend catalog on entering checkout
+  // Revalidate cart availability and store availability against live backend on entering checkout
   useEffect(() => {
     refreshCartAvailability(true);
-  }, [refreshCartAvailability]);
+    refreshAvailability();
+  }, [refreshCartAvailability, refreshAvailability]);
 
   // Handle switching selected address
   const handleSelectAddress = (addr) => {
@@ -459,6 +467,19 @@ export default function CheckoutPage() {
         }
       }
 
+      // Re-verify store availability from backend before creating any new payment session
+      const liveAvailability = await refreshAvailability();
+      if (!liveAvailability.confirmed) {
+        setErrorMessage('Unable to confirm store availability right now. Please try again in a moment.');
+        setLoading(false);
+        return;
+      }
+      if (liveAvailability.ordersPaused) {
+        setErrorMessage(liveAvailability.pauseMessage || 'Orders are temporarily paused.');
+        setLoading(false);
+        return;
+      }
+
       const checkoutPayload = {
         userId: user?.id || user?._id || null,
         customerName: formData.customerName,
@@ -506,6 +527,12 @@ export default function CheckoutPage() {
           setShippingQuote({ deliveryFee: Number(data.deliveryFee), quoteId: data.quoteId || null });
           if (data.code === 'TOTAL_CHANGED') setServerGrandTotal(Number(data.grandTotal));
           setErrorMessage(data.message);
+          setLoading(false);
+          return;
+        }
+        if (err.response?.status === 409 && data?.code === 'STORE_ORDERS_PAUSED') {
+          applyServerAvailability({ ordersPaused: true, pauseMessage: data.pauseMessage || data.message });
+          setErrorMessage(data.message || 'Orders are temporarily paused.');
           setLoading(false);
           return;
         }
@@ -653,6 +680,92 @@ export default function CheckoutPage() {
       setLoading(false);
     }
   };
+
+  if (ordersPaused) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        backgroundColor: '#F5EBDD',
+        backgroundImage: 'linear-gradient(rgba(245, 235, 221, 0.25), rgba(245, 235, 221, 0.25)), url(/images/about_background_image.jpeg)',
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundAttachment: 'fixed',
+        padding: '4rem 1.25rem 5rem',
+        display: 'flex',
+        alignItems: 'flex-start',
+        justifyContent: 'center',
+      }}>
+        <div style={{
+          maxWidth: '580px',
+          width: '100%',
+          backgroundColor: '#FBF6ED',
+          borderRadius: '24px',
+          border: '1px solid #E4D1B7',
+          boxShadow: '0 10px 35px rgba(43, 20, 11, 0.08)',
+          padding: '2.5rem 2rem',
+          textAlign: 'center',
+        }}>
+          <div style={{
+            width: '68px',
+            height: '68px',
+            borderRadius: '50%',
+            backgroundColor: '#FFF7ED',
+            border: '1.5px solid #FDBA74',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            margin: '0 auto 1.25rem',
+          }}>
+            <PauseCircle size={34} color="#C2410C" />
+          </div>
+          <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.9rem', fontWeight: '800', color: '#2B140B', margin: '0 0 0.75rem' }}>
+            Orders Temporarily Paused
+          </h1>
+          <p style={{ fontSize: '0.96rem', color: '#5A3422', lineHeight: 1.6, margin: '0 0 1.25rem', fontWeight: '600' }}>
+            {pauseMessage}
+          </p>
+          <p style={{ fontSize: '0.82rem', color: '#6B584C', margin: '0 0 1.75rem' }}>
+            Don&apos;t worry — all items in your cart are safely saved. You can keep browsing or return when orders resume.
+          </p>
+          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => navigate('/shop')}
+              style={{
+                padding: '0.85rem 1.85rem',
+                borderRadius: '999px',
+                border: 'none',
+                backgroundColor: '#2F6B3A',
+                color: '#FFFFFF',
+                fontWeight: '800',
+                fontSize: '0.9rem',
+                cursor: 'pointer',
+                boxShadow: '0 4px 14px rgba(47, 107, 58, 0.25)',
+              }}
+            >
+              Continue Shopping
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/cart')}
+              style={{
+                padding: '0.85rem 1.6rem',
+                borderRadius: '999px',
+                border: '1.5px solid #D8CCB8',
+                backgroundColor: '#FFFFFF',
+                color: '#2B140B',
+                fontWeight: '700',
+                fontSize: '0.9rem',
+                cursor: 'pointer',
+              }}
+            >
+              View Saved Cart
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{

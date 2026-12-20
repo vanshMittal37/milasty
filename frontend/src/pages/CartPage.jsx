@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ShoppingBag, Trash2, Plus, Minus, Tag, ArrowRight, Truck, ShieldCheck, MapPin, CheckCircle2, Calendar } from 'lucide-react';
+import { ShoppingBag, Trash2, Plus, Minus, Tag, ArrowRight, Truck, ShieldCheck, MapPin, CheckCircle2, Calendar, PauseCircle } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useDelivery } from '../context/DeliveryContext';
+import { useStoreAvailability } from '../context/StoreAvailabilityContext';
 import CustomizeItemModal from '../components/CustomizeItemModal';
 import AllIndiaDeliveryBadge from '../components/common/AllIndiaDeliveryBadge';
 import FreeDeliveryProgress from '../components/common/FreeDeliveryProgress';
@@ -13,6 +14,7 @@ import { formatPrice, roundPrice } from '../utils/currency';
 export default function CartPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { ordersPaused, pauseMessage } = useStoreAvailability();
   const {
     cartItems,
     updateQuantity,
@@ -346,20 +348,49 @@ export default function CartPage() {
                 <span>100% Secure Checkout • SSL Encrypted</span>
               </div>
 
+              {ordersPaused && (
+                <div
+                  role="status"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.65rem',
+                    padding: '0.85rem 1rem',
+                    borderRadius: '12px',
+                    backgroundColor: '#FFF7ED',
+                    border: '1px solid #FDBA74',
+                    color: '#9A3412',
+                    fontSize: '0.84rem',
+                    fontWeight: '600',
+                    lineHeight: 1.45,
+                    marginBottom: '1rem',
+                  }}
+                >
+                  <PauseCircle size={18} color="#C2410C" style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>{pauseMessage}</span>
+                </div>
+              )}
+
               <button
-                disabled={hasUnavailableItems}
+                disabled={ordersPaused || hasUnavailableItems}
                 onClick={() => {
-                  if (cartItems.length === 0 || hasUnavailableItems) return;
+                  if (ordersPaused || cartItems.length === 0 || hasUnavailableItems) return;
                   if (!user) {
                     navigate('/login', { state: { from: '/checkout' } });
                   } else {
                     navigate('/checkout');
                   }
                 }}
-                style={{ width: '100%', justifyContent: 'center', padding: '0.95rem', fontSize: '1.05rem', backgroundColor: hasUnavailableItems ? '#9CA3AF' : '#2F6B3A', color: '#FFFFFF', border: 'none', borderRadius: '999px', fontWeight: '800', cursor: hasUnavailableItems ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', transition: 'all 0.2s ease', boxShadow: hasUnavailableItems ? 'none' : '0 4px 16px rgba(47, 107, 58, 0.25)' }}
+                style={{ width: '100%', justifyContent: 'center', padding: '0.95rem', fontSize: '1.05rem', backgroundColor: (ordersPaused || hasUnavailableItems) ? '#9CA3AF' : '#2F6B3A', color: '#FFFFFF', border: 'none', borderRadius: '999px', fontWeight: '800', cursor: (ordersPaused || hasUnavailableItems) ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', transition: 'all 0.2s ease', boxShadow: (ordersPaused || hasUnavailableItems) ? 'none' : '0 4px 16px rgba(47, 107, 58, 0.25)' }}
               >
-                <span>{hasUnavailableItems ? 'Remove Unavailable Items' : 'Proceed to Checkout'}</span>
-                {!hasUnavailableItems && <ArrowRight size={18} />}
+                <span>
+                  {ordersPaused
+                    ? 'Orders Temporarily Paused'
+                    : hasUnavailableItems
+                    ? 'Remove Unavailable Items'
+                    : 'Proceed to Checkout'}
+                </span>
+                {!ordersPaused && !hasUnavailableItems && <ArrowRight size={18} />}
               </button>
             </div>
           </div>

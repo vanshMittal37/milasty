@@ -94,8 +94,13 @@ export const getCategories = async (req, res) => {
       const { data, error } = await supabase
         .from('categories')
         .select('*')
+        .order('display_order', { ascending: true, nullsFirst: false })
         .order('created_at', { ascending: true });
       if (!error && data) categories = data;
+      else if (error) {
+        const { data: fallback } = await supabase.from('categories').select('*').order('created_at', { ascending: true });
+        if (fallback) categories = fallback;
+      }
     } catch (e) {
       console.warn('Error fetching categories from DB:', e.message);
     }
@@ -481,5 +486,39 @@ export const deleteCategory = async (req, res) => {
   } catch (error) {
     console.error('deleteCategory error:', error);
     res.status(500).json({ message: 'Error deleting category', error: error.message });
+  }
+};
+
+/**
+ * PUT /api/categories/admin/reorder  { orderedIds: [categoryId, ...] }
+ * Persists drag-and-drop category order into categories.display_order (1, 2, 3, ...).
+ */
+export const reorderCategories = async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.orderedIds)
+      ? [...new Set(req.body.orderedIds.map((v) => String(v || '').trim()).filter(Boolean))]
+      : null;
+    if (!ids || ids.length === 0) {
+      return res.status(400).json({ message: 'orderedIds array is required' });
+    }
+    const invalid = ids.filter((v) => !isUuid(v));
+    if (invalid.length > 0) {
+      return res.status(400).json({ message: `Invalid category id(s): ${invalid.join(', ')}` });
+    }
+
+    for (let i = 0; i < ids.length; i++) {
+      const { error } = await supabase
+        .from('categories')
+        .update({ display_order: i + 1 })
+        .eq('id', ids[i]);
+      if (error) {
+        return res.status(500).json({ message: `Could not save the category order: ${error.message}` });
+      }
+    }
+
+    return res.json({ success: true, message: 'Category order saved.' });
+  } catch (error) {
+    console.error('reorderCategories error:', error);
+    return res.status(500).json({ message: 'Error saving category order', error: error.message });
   }
 };

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { 
   LayoutDashboard, Package, Tags, ShoppingCart, Users, Ticket, Star, 
-  LogOut, Menu, Bell, ChevronDown, Globe, KeyRound, UserCheck, X, Truck, MessageSquare, Clock, HelpCircle, Sparkles, Compass, ReceiptIndianRupee
+  LogOut, Menu, Bell, ChevronDown, Globe, KeyRound, UserCheck, X, Truck, MessageSquare, Clock, HelpCircle, Sparkles, Compass, ReceiptIndianRupee, PauseCircle
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -132,6 +132,12 @@ export default function AdminLayout() {
         { label: 'Honest Ingredients', path: '/admin/honest-ingredients', icon: Sparkles },
         { label: 'View Website', path: '/', icon: Globe },
       ]
+    },
+    {
+      title: 'Settings',
+      items: [
+        { label: 'Store Availability', path: '/admin/store-availability', icon: PauseCircle },
+      ]
     }
   ];
 
@@ -150,6 +156,7 @@ export default function AdminLayout() {
     if (path.includes('/admin/customers')) return { title: 'Customers', breadcrumb: 'Users / Customer List' };
     if (path.includes('/admin/inquiries')) return { title: 'Customer Inquiries', breadcrumb: 'Support / Customer Inquiries' };
     if (path.includes('/admin/whatsapp')) return { title: 'WhatsApp Automation', breadcrumb: 'Channels / WhatsApp Automation' };
+    if (path.includes('/admin/store-availability')) return { title: 'Store Availability', breadcrumb: 'Settings / Store Availability' };
     if (path.includes('/admin/coupons')) return { title: 'Coupons', breadcrumb: 'Promotions / Coupons' };
     if (path.includes('/admin/reviews')) return { title: 'Reviews Moderation', breadcrumb: 'Feedback / Reviews' };
     if (path.includes('/admin/product-discovery')) return { title: 'Product Discovery', breadcrumb: 'Content / Product Discovery' };
