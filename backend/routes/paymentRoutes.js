@@ -3,6 +3,7 @@ import {
   createPaymentSession,
   createRazorpayOrder,
   verifyRazorpayPayment,
+  getPaymentSessionStatus,
   cancelPaymentSession,
   failPaymentSession,
   handleRazorpayWebhook,
@@ -16,6 +17,7 @@ const router = express.Router();
 router.post('/create-session', protect, createPaymentSession);
 router.post('/create', protect, createRazorpayOrder);
 router.post('/verify', optionalProtect, verifyRazorpayPayment);
+router.get('/status/:razorpayOrderId', protect, getPaymentSessionStatus);
 router.post('/cancel', cancelPaymentSession);
 router.post('/fail', failPaymentSession);
 router.post('/webhook', handleRazorpayWebhook);

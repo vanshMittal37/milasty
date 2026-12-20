@@ -123,6 +123,39 @@ export default function CheckoutPage() {
     }
   }, [isAuthenticated, cartItems, navigate]);
 
+  // Resume/reconcile any interrupted Razorpay payment session if the customer reloaded/returned
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let rawPending = null;
+    try { rawPending = sessionStorage.getItem('milasty_pending_payment'); } catch { return; }
+    if (!rawPending) return;
+
+    let parsed = null;
+    try { parsed = JSON.parse(rawPending); } catch { return; }
+    const pendingOrderId = parsed?.razorpayOrderId;
+    const ageMs = Date.now() - Number(parsed?.createdAt || 0);
+    if (!pendingOrderId || ageMs > 30 * 60 * 1000) {
+      try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+      return;
+    }
+
+    let cancelled = false;
+    api.get(`/payments/status/${encodeURIComponent(pendingOrderId)}`)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.data?.finalized && res.data?.orderId) {
+          try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+          clearCart();
+          navigate(`/order-success/${res.data.orderId}`, { replace: true });
+        } else if (res.data?.status === 'cancelled' || res.data?.status === 'failed' || res.data?.status === 'expired') {
+          try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+        }
+      })
+      .catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [isAuthenticated, clearCart, navigate]);
+
 
   // Inline Add / Edit Address Form State
   const [addressModalForm, setAddressModalForm] = useState({
@@ -447,6 +480,27 @@ export default function CheckoutPage() {
         deliveryFee,
       });
 
+      const postWithRetry = async (url, body) => {
+        for (const waitMs of [0, 700, 1500]) {
+          if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+          try {
+            return await api.post(url, body);
+          } catch (e) {
+            if (e.response?.status >= 400 && e.response?.status < 500) throw e;
+            if (waitMs === 1500) throw e;
+          }
+        }
+      };
+
+      const pollOrderStatus = async (rzpId) => {
+        for (let p = 0; p < 3; p++) {
+          await new Promise((r) => setTimeout(r, 1200));
+          const res = await api.get(`/payments/status/${encodeURIComponent(rzpId)}`);
+          if (res.data?.finalized && res.data?.orderId) return res.data.orderId;
+        }
+        return null;
+      };
+
       const options = {
         key: keyId,
         amount, // In Paise (exact subtotal - discount + delivery_fee)
@@ -458,22 +512,28 @@ export default function CheckoutPage() {
         handler: async function (response) {
           console.log('Razorpay payment response captured:', response);
           try {
-            // Verify payment signature & amount server-side
-            const verifyRes = await api.post('/payments/verify', {
+            const verifyRes = await postWithRetry('/payments/verify', {
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,
             });
-
             if (verifyRes.data.success) {
+              try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
               clearCart();
               navigate(`/order-success/${verifyRes.data.orderId}`);
-            } else {
-              setErrorMessage('Payment verification failed. Please contact Milasty support.');
-              setLoading(false);
+              return;
             }
           } catch (err) {
             console.error('Razorpay payment verification failed on backend:', err);
+            try {
+              const recoveredId = await pollOrderStatus(response.razorpay_order_id || razorpayOrderId);
+              if (recoveredId) {
+                try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
+                clearCart();
+                navigate(`/order-success/${recoveredId}`);
+                return;
+              }
+            } catch {}
             setErrorMessage('Error verifying payment signature. If amount was debited, contact our helpline.');
             setLoading(false);
           }
@@ -489,6 +549,7 @@ export default function CheckoutPage() {
         modal: {
           ondismiss: function () {
             console.warn('Razorpay checkout dismissed/cancelled by user');
+            try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
             api.post('/payments/cancel', { razorpay_order_id: razorpayOrderId }).catch(() => { });
             setErrorMessage('Payment was cancelled. Your order has not been placed. You can try again whenever you\'re ready.');
             setLoading(false);
@@ -502,10 +563,15 @@ export default function CheckoutPage() {
         return;
       }
 
+      try {
+        sessionStorage.setItem('milasty_pending_payment', JSON.stringify({ razorpayOrderId, createdAt: Date.now() }));
+      } catch {}
+
       console.log('Opening Razorpay Checkout...');
       const rzp = new window.Razorpay(options);
       rzp.on('payment.failed', function (response) {
         console.error('Razorpay payment failed:', response.error);
+        try { sessionStorage.removeItem('milasty_pending_payment'); } catch {}
         api.post('/payments/fail', { razorpay_order_id: razorpayOrderId }).catch(() => {});
         setErrorMessage(`Payment failed: ${response.error?.description || 'Unknown error'}. Please try again.`);
         setLoading(false);

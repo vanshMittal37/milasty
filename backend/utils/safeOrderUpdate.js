@@ -113,3 +113,84 @@ export async function safeUpdateOrder(orderIdentifier, fields) {
   }
   return { error: null, skipped };
 }
+
+/**
+ * Inserts a row into `orders` while automatically stripping uncached/missing OPTIONAL columns
+ * (PGRST204 / 42703 such as `paid_at`, `notes`, `recipient_name`) and surfacing unique-index
+ * duplicate conflicts (`23505`) explicitly so concurrent callers can recover idempotently.
+ */
+export async function insertOrderResilient(fields, dbClient = supabase) {
+  let payload = Object.fromEntries(
+    Object.entries(fields || {}).filter(([, v]) => v !== undefined)
+  );
+  const skipped = [];
+
+  while (Object.keys(payload).length > 0) {
+    const { data, error } = await dbClient
+      .from('orders')
+      .insert([payload])
+      .select()
+      .single();
+
+    if (!error && data) {
+      return { data, error: null, duplicateConflict: false, skipped };
+    }
+
+    if (error?.code === '23505' || /duplicate key value violates unique constraint/i.test(String(error?.message || ''))) {
+      return { data: null, error, duplicateConflict: true, skipped };
+    }
+
+    const col = missingColumnFromError(error);
+    if (!col || !(col in payload) || CRITICAL_PAYMENT_COLUMNS.has(col)) {
+      return { data: null, error: error || new Error('Order insert returned no data'), duplicateConflict: false, skipped };
+    }
+
+    skipped.push(col);
+    console.warn(`[SAFE ORDER INSERT] Dropping missing optional column "${col}" (${error?.code || 'PGRST204'}). Retrying insert...`);
+    const { [col]: _omit, ...rest } = payload;
+    payload = rest;
+  }
+
+  return { data: null, error: new Error('No insertable columns remained after omitting missing columns'), duplicateConflict: false, skipped };
+}
+
+const CRITICAL_SESSION_COLUMNS = new Set(['status', 'razorpay_order_id', 'data']);
+
+/**
+ * Updates `payment_sessions` safely, omitting optional reconciliation columns if Migration 37
+ * has not been run yet while never dropping `status`, `razorpay_order_id`, or `data`.
+ */
+export async function safeUpdatePaymentSession(razorpayOrderId, fields, dbClient = supabase, { preservePaid = false } = {}) {
+  if (!razorpayOrderId) {
+    return { error: new Error('razorpay_order_id is required'), skipped: [] };
+  }
+
+  let payload = Object.fromEntries(
+    Object.entries({ ...fields, updated_at: new Date().toISOString() }).filter(([, v]) => v !== undefined)
+  );
+  const skipped = [];
+
+  while (Object.keys(payload).length > 0) {
+    let query = dbClient
+      .from('payment_sessions')
+      .update(payload)
+      .eq('razorpay_order_id', razorpayOrderId);
+    if (preservePaid) {
+      query = query.neq('status', 'paid');
+    }
+    const { error } = await query;
+
+    if (!error) return { error: null, skipped };
+
+    const col = missingColumnFromError(error);
+    if (!col || !(col in payload) || CRITICAL_SESSION_COLUMNS.has(col)) {
+      return { error, skipped };
+    }
+
+    skipped.push(col);
+    const { [col]: _omit, ...rest } = payload;
+    payload = rest;
+  }
+
+  return { error: null, skipped };
+}

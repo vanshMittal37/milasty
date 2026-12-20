@@ -7,7 +7,8 @@ import {
   getShippingQuote,
   saveShippingQuote,
 } from './shipratController.js';
-import { safeUpdateOrder } from '../utils/safeOrderUpdate.js';
+import { safeUpdateOrder, insertOrderResilient, safeUpdatePaymentSession } from '../utils/safeOrderUpdate.js';
+import { logPaymentEvent } from '../utils/paymentAuditLog.js';
 import { getFreeDeliveryThreshold, qualifiesForFreeDelivery, FREE_DELIVERY_TYPE } from './couponController.js';
 import { triggerOrderNotificationAsync } from '../services/orderNotificationService.js';
 import { triggerEventAsync } from '../services/whatsappEventService.js';
@@ -51,13 +52,69 @@ async function loadSession(id) {
   return session;
 }
 
-async function setSessionStatus(id, status) {
+async function setSessionStatus(id, status, extraFields = {}, { preservePaid = false } = {}) {
   const s = paymentSessions.get(id);
-  if (s) s.status = status;
-  const { error } = await supabase.from('payment_sessions')
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq('razorpay_order_id', id);
+  if (s && (!preservePaid || s.status !== 'paid')) {
+    s.status = status;
+  }
+  const { error } = await safeUpdatePaymentSession(id, { status, ...extraFields }, supabase, { preservePaid });
   if (error) warnSessionTable(error);
+}
+
+/**
+ * Queries Razorpay directly for a captured, non-refunded INR payment matching razorpayOrderId.
+ */
+export async function fetchCapturedPaymentFromRazorpay(razorpayOrderId, expectedAmountPaise = null) {
+  if (!razorpayOrderId) return null;
+  const rzp = getRazorpayInstance();
+  const [rzpOrder, paymentsResp] = await Promise.all([
+    rzp.orders.fetch(razorpayOrderId),
+    rzp.orders.fetchPayments(razorpayOrderId),
+  ]);
+  const payments = Array.isArray(paymentsResp?.items) ? paymentsResp.items : [];
+  const captured = payments.filter(
+    (p) =>
+      p.order_id === razorpayOrderId &&
+      p.status === 'captured' &&
+      String(p.currency || '').toUpperCase() === 'INR'
+  );
+  if (captured.length === 0) {
+    return { payment: null, order: rzpOrder, payments };
+  }
+  const payment = captured[0];
+  if (Number(payment.amount_refunded || 0) > 0 || (payment.refund_status && payment.refund_status !== 'null')) {
+    return { payment: null, refundedPayment: payment, order: rzpOrder, payments };
+  }
+  if (expectedAmountPaise !== null && expectedAmountPaise !== undefined && Number(payment.amount) !== Number(expectedAmountPaise)) {
+    throw new Error(`Payment amount mismatch: Expected ${expectedAmountPaise} paise, Razorpay returned ${payment.amount} paise`);
+  }
+  return { payment, order: rzpOrder, payments };
+}
+
+/**
+ * Shared idempotency lookup across all Razorpay/payment columns.
+ * Uses limit(1) so legacy duplicate rows never cause maybeSingle() to return null.
+ */
+export async function findExistingOrderByRazorpay({ razorpay_order_id = null, razorpay_payment_id = null }, db = supabase) {
+  if (!razorpay_payment_id && !razorpay_order_id) return null;
+  const orConds = [
+    razorpay_payment_id ? `payment_id.eq.${razorpay_payment_id}` : null,
+    razorpay_order_id ? `payment_id.eq.${razorpay_order_id}` : null,
+    razorpay_order_id ? `razorpay_order_id.eq.${razorpay_order_id}` : null,
+    razorpay_payment_id ? `razorpay_payment_id.eq.${razorpay_payment_id}` : null,
+  ].filter(Boolean).join(',');
+
+  const { data: rows, error } = await db
+    .from('orders')
+    .select('*, order_items(*)')
+    .or(orConds)
+    .order('created_at', { ascending: true })
+    .limit(1);
+
+  if (error) {
+    throw new Error(`Idempotency check failed: ${error.message}`);
+  }
+  return rows?.[0] || null;
 }
 
 // Constant-time comparison of hex HMAC signatures (avoids timing leaks; false for missing/malformed input)
@@ -517,49 +574,101 @@ export const createRazorpayOrder = createPaymentSession;
 // In-memory set to prevent race conditions during concurrent webhook & frontend verification
 const activeFinalizations = new Set();
 
+// Historical orders whose recovery must remain strictly silent across every finalization path
+export const SILENT_RECOVERY_RAZORPAY_ORDERS = new Set(['order_UDxBhTm7btYt2E']);
+
 /**
- * 2. IDEMPOTENT FINALIZATION OF MILASTY ORDER UPON VERIFIED PAYMENT
+ * Deterministic line_key per cart item so database unique indexes block duplicate order_items lines
+ * across concurrent requests or partial retries while allowing multiple customized lines of the same variant.
+ */
+function buildSessionItemsWithLineKeys(items = []) {
+  return (Array.isArray(items) ? items : []).map((item, idx) => {
+    const explicitKey = item?.line_key != null ? String(item.line_key).trim() : '';
+    return {
+      ...item,
+      line_key: explicitKey || `${idx}:${item?.product_id || ''}:${item?.variant_id || item?.variant_name || ''}`,
+    };
+  });
+}
+
+// Legacy mock fallback only (never called when Migration 38 RPC runs or in production)
+async function recordCouponUsageForOrder(session, order, db = supabase) {
+  if (!session?.coupon_id && !session?.coupon_code) return;
+  try {
+    const cCode = session.coupon_code;
+    const cId = session.coupon_id;
+    const { data: cData } = await db
+      .from('coupons')
+      .select('id, usage_count')
+      .or(`id.eq.${cId || '00000000-0000-0000-0000-000000000000'},code.eq.${cCode}`)
+      .maybeSingle();
+
+    if (cData) {
+      if (order?.id && typeof db.from('coupon_usages')?.select === 'function') {
+        const { data: existingUsage } = await db
+          .from('coupon_usages')
+          .select('id')
+          .eq('order_id', order.id)
+          .eq('coupon_id', cData.id)
+          .maybeSingle();
+        if (existingUsage?.id) return;
+      }
+
+      await db
+        .from('coupons')
+        .update({
+          usage_count: Number(cData.usage_count || 0) + 1,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', cData.id);
+
+      if (session.user_id) {
+        await db
+          .from('coupon_usages')
+          .insert([{
+            coupon_id: cData.id,
+            user_id: session.user_id,
+            order_id: order.id,
+            discount_amount: session.discountAmount || 0,
+          }]);
+      }
+    }
+  } catch (couponUsageErr) {
+    console.warn('Coupon usage record notice:', couponUsageErr.message);
+  }
+}
+
+/**
+ * 2. IDEMPOTENT & TRANSACTIONAL FINALIZATION OF MILASTY ORDER UPON VERIFIED PAYMENT
  */
 export const finalizeOrderFromPayment = async ({
   razorpay_order_id,
   razorpay_payment_id,
+  paymentOrderId = null,
   razorpay_signature = null,
   capturedAmount = null,
   capturedCurrency = null,
   sessionOverride = null,
+  suppressNotifications = false,
+  paidAtOverride = null,
+  source = 'verify',
+  db = supabase,
 }) => {
-  const lockKey = razorpay_payment_id || razorpay_order_id;
+  const cleanRzpOrderId = razorpay_order_id ? String(razorpay_order_id).trim() : '';
+  const cleanRzpPaymentId = razorpay_payment_id ? String(razorpay_payment_id).trim() : '';
+  const cleanPaymentOrderId = paymentOrderId ? String(paymentOrderId).trim() : '';
+  const lockKey = cleanRzpPaymentId || cleanRzpOrderId;
 
-  // Prevent concurrent duplicate executions for the same payment/order
+  // In-process concurrency guard (cross-instance atomicity is enforced by PostgreSQL finalize_payment_order_atomic)
   if (lockKey && activeFinalizations.has(lockKey)) {
     console.log('[ORDER FINALIZATION] Concurrent finalization already in progress for key:', lockKey);
     let attempts = 0;
     while (attempts < 10) {
       await new Promise((r) => setTimeout(r, 400));
-      if (razorpay_payment_id || razorpay_order_id) {
-        // limit(1), not maybeSingle(): maybeSingle() errors (returns null) when legacy duplicate
-        // rows exist, which would let a retry create yet another duplicate order.
-        const orConds = [
-          razorpay_payment_id ? `payment_id.eq.${razorpay_payment_id}` : null,
-          razorpay_order_id ? `payment_id.eq.${razorpay_order_id}` : null,
-          razorpay_order_id ? `razorpay_order_id.eq.${razorpay_order_id}` : null,
-          razorpay_payment_id ? `razorpay_payment_id.eq.${razorpay_payment_id}` : null,
-        ].filter(Boolean).join(',');
-
-        const { data: existingRows } = await supabase
-          .from('orders')
-          .select('*, order_items(*)')
-          .or(orConds || 'payment_id.eq.N/A')
-          .order('created_at', { ascending: true })
-          .limit(1);
-        const existing = existingRows?.[0];
-        if (existing) {
-          const isPaid = String(existing.payment_status || '').toLowerCase() === 'paid';
-          if (isPaid) {
-            console.log('[ORDER FINALIZATION] Returned existing paid order from concurrent wait:', existing.order_number);
-            return existing;
-          }
-        }
+      const existing = await findExistingOrderByRazorpay({ razorpay_order_id: cleanRzpOrderId, razorpay_payment_id: cleanRzpPaymentId }, db);
+      if (existing && String(existing.payment_status || '').toLowerCase() === 'paid') {
+        console.log('[ORDER FINALIZATION] Returned existing paid order from concurrent wait:', existing.order_number);
+        return existing;
       }
       attempts++;
     }
@@ -568,40 +677,325 @@ export const finalizeOrderFromPayment = async ({
   if (lockKey) activeFinalizations.add(lockKey);
 
   try {
-    // Idempotency check: check if order already created in Supabase
-    let existingOrder = null;
-    if (razorpay_payment_id || razorpay_order_id) {
-      const orConditions = [
-        razorpay_payment_id ? `payment_id.eq.${razorpay_payment_id}` : null,
-        razorpay_order_id ? `payment_id.eq.${razorpay_order_id}` : null,
-        razorpay_order_id ? `razorpay_order_id.eq.${razorpay_order_id}` : null,
-        razorpay_payment_id ? `razorpay_payment_id.eq.${razorpay_payment_id}` : null,
-      ].filter(Boolean).join(',');
-
-      const { data: existingOrderRows, error: existingErr } = await supabase
-        .from('orders')
-        .select('*, order_items(*)')
-        .or(orConditions)
-        .order('created_at', { ascending: true })
-        .limit(1);
-
-      if (existingErr) {
-        throw new Error(`Idempotency check failed: ${existingErr.message}`);
-      }
-      existingOrder = existingOrderRows?.[0];
+    if (!cleanRzpOrderId || !cleanRzpPaymentId) {
+      throw new Error('Both razorpay_order_id and razorpay_payment_id are required for Razorpay finalization');
+    }
+    if (cleanRzpOrderId === cleanRzpPaymentId) {
+      throw new Error('razorpay_order_id and razorpay_payment_id must be distinct identifiers');
+    }
+    if (cleanPaymentOrderId && cleanPaymentOrderId !== cleanRzpOrderId) {
+      throw new Error(`Payment/order mismatch: payment belongs to order ${cleanPaymentOrderId}, expected ${cleanRzpOrderId}`);
     }
 
+    // Load session BEFORE idempotency branches (prevents TDZ errors when attaching missing items)
+    const session = sessionOverride || await loadSession(cleanRzpOrderId);
+    const isSilentRecovery = Boolean(
+      suppressNotifications ||
+      session?.suppressNotifications ||
+      session?.silentRecovery ||
+      (cleanRzpOrderId && SILENT_RECOVERY_RAZORPAY_ORDERS.has(cleanRzpOrderId))
+    );
+
+    // Validate captured amount and currency against session before any DB write
+    const expectedPaise = session
+      ? (session.amountInPaise != null ? Number(session.amountInPaise) : Math.round(Number(session.grandTotal) * 100))
+      : null;
+
+    if (capturedAmount !== null && capturedAmount !== undefined && session) {
+      if (!Number.isFinite(expectedPaise) || expectedPaise < 0 || !Number.isFinite(Number(capturedAmount)) || Number(capturedAmount) !== Number(expectedPaise)) {
+        console.error(`[PAYMENT SECURITY] Exact amount mismatch for ${cleanRzpOrderId}: Expected ${expectedPaise} paise, received ${capturedAmount} paise.`);
+        throw new Error(`Payment amount mismatch: Expected ₹${(Number(expectedPaise || 0) / 100).toFixed(2)} (${expectedPaise} paise), received ₹${(Number(capturedAmount) / 100).toFixed(2)} (${capturedAmount} paise)`);
+      }
+    }
+
+    if (capturedCurrency && String(capturedCurrency).trim().toUpperCase() !== 'INR') {
+      console.error(`[PAYMENT SECURITY] Currency mismatch for ${cleanRzpOrderId}: Expected INR, received ${capturedCurrency}.`);
+      throw new Error(`Payment currency mismatch: Expected INR, received ${capturedCurrency}`);
+    }
+
+    if (!cleanPaymentOrderId) {
+      throw new Error(`Payment/order mismatch: payment_order_id is required and must equal ${cleanRzpOrderId}`);
+    }
+
+    if (!session) {
+      throw new Error(`Payment session not found for ${cleanRzpOrderId}; cannot finalize paid order without verified session data`);
+    }
+    if (!Array.isArray(session.items) || session.items.length === 0) {
+      throw new Error(`Cannot finalize paid order for ${cleanRzpOrderId}: session items array is empty or invalid`);
+    }
+
+    const subtotalNum = Number(session.subtotal);
+    const deliveryFeeNum = Number(session.deliveryFee);
+    const discountNum = Number(session.discountAmount ?? 0);
+    const grandTotalNum = Number(session.grandTotal);
+    const selectedDeliveryFeeNum = session.courierFee != null ? Number(session.courierFee) : deliveryFeeNum;
+
+    if (
+      !Number.isFinite(subtotalNum) || subtotalNum < 0 ||
+      !Number.isFinite(deliveryFeeNum) || deliveryFeeNum < 0 ||
+      !Number.isFinite(discountNum) || discountNum < 0 ||
+      !Number.isFinite(grandTotalNum) || grandTotalNum < 0 ||
+      !Number.isFinite(selectedDeliveryFeeNum) || selectedDeliveryFeeNum < 0
+    ) {
+      throw new Error(`Invalid or missing financial totals in payment session for ${cleanRzpOrderId}`);
+    }
+    if (discountNum > subtotalNum + deliveryFeeNum) {
+      throw new Error(`Invalid discountAmount (${discountNum}): exceeds subtotal + deliveryFee for ${cleanRzpOrderId}`);
+    }
+    const expectedGrand = roundMoney(subtotalNum - discountNum + deliveryFeeNum);
+    if (Math.abs(roundMoney(grandTotalNum) - expectedGrand) > 0.01) {
+      throw new Error(`Financial total mismatch for ${cleanRzpOrderId}: expected ₹${expectedGrand}, got ₹${grandTotalNum}`);
+    }
+
+    const effectiveCapturedPaise = capturedAmount !== null && capturedAmount !== undefined
+      ? Number(capturedAmount)
+      : expectedPaise;
+    const effectiveCurrency = capturedCurrency ? String(capturedCurrency).trim().toUpperCase() : 'INR';
+    if (!Number.isInteger(effectiveCapturedPaise) || effectiveCapturedPaise !== Math.round(roundMoney(grandTotalNum) * 100)) {
+      throw new Error(`Payment amount mismatch: Verified ${effectiveCapturedPaise} paise does not match grandTotal ₹${grandTotalNum} for ${cleanRzpOrderId}`);
+    }
+
+    const keyedItems = buildSessionItemsWithLineKeys(session.items);
+    const seenLineKeys = new Set();
+    let computedItemsSubtotal = 0;
+
+    for (const item of keyedItems) {
+      const lk = item.line_key ? String(item.line_key).trim() : '';
+      if (!lk) {
+        throw new Error(`Order item missing deterministic line_key for ${cleanRzpOrderId}`);
+      }
+      if (seenLineKeys.has(lk)) {
+        throw new Error(`Duplicate line_key "${lk}" detected in session items for ${cleanRzpOrderId}`);
+      }
+      seenLineKeys.add(lk);
+
+      if (!item.product_id) {
+        throw new Error(`Order item "${lk}" missing required product_id for ${cleanRzpOrderId}`);
+      }
+      if (!item.product_title || !String(item.product_title).trim()) {
+        throw new Error(`Order item "${lk}" missing required product_title for ${cleanRzpOrderId}`);
+      }
+      const qty = Number(item.quantity);
+      const unitPrice = Number(item.unit_price);
+      const totalPrice = Number(item.total_price);
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new Error(`Order item "${lk}" must have a positive integer quantity (got ${item.quantity})`);
+      }
+      if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(totalPrice) || totalPrice < 0) {
+        throw new Error(`Order item "${lk}" has invalid non-negative prices`);
+      }
+      if (Math.abs(roundMoney(totalPrice) - roundMoney(unitPrice * qty)) > 0.01) {
+        throw new Error(`Order item "${lk}" total_price (${totalPrice}) mismatches unit_price * quantity (${unitPrice} * ${qty})`);
+      }
+      computedItemsSubtotal = roundMoney(computedItemsSubtotal + roundMoney(totalPrice));
+    }
+
+    if (Math.abs(roundMoney(subtotalNum) - computedItemsSubtotal) > 0.02) {
+      throw new Error(`Subtotal mismatch for ${cleanRzpOrderId}: session subtotal ₹${subtotalNum} vs items sum ₹${computedItemsSubtotal}`);
+    }
+
+    const paidAtIso = paidAtOverride || new Date().toISOString();
+    const recipientNote = session?.recipientName
+      ? `Deliver to: ${session.recipientName} (${session.recipientPhone})`
+      : null;
+    const orderNotes = [recipientNote, session?.notes].filter(Boolean).join(' | ') || null;
+    const generatedOrderNumber = `MIL-${Date.now().toString().slice(-6)}`;
+
+    // ── PRIMARY PATH: Single ACID PostgreSQL Transaction RPC (Migration 38) ────────────────────────
+    // Holds pg_advisory_xact_lock across all backend instances and commits/rolls back
+    // orders + order_items + coupons/coupon_usages + payment_sessions atomically in one transaction.
+    if (typeof db?.rpc === 'function') {
+      const rpcPayload = {
+        order_number: generatedOrderNumber,
+        user_id: session.user_id || null,
+        customer_name: session.customerName || 'Customer',
+        customer_email: session.customerEmail || '',
+        customer_phone: session.customerPhone || '',
+        shipping_address: session.shippingAddress || '',
+        pincode: session.pincode || '',
+        subtotal: roundMoney(subtotalNum),
+        delivery_fee: roundMoney(deliveryFeeNum),
+        discount_amount: roundMoney(discountNum),
+        coupon_id: session.coupon_id || null,
+        coupon_code: session.coupon_code || null,
+        grand_total: roundMoney(grandTotalNum),
+        selected_delivery_fee: roundMoney(selectedDeliveryFeeNum),
+        captured_amount_paise: effectiveCapturedPaise,
+        captured_currency: effectiveCurrency,
+        payment_method: 'razorpay',
+        razorpay_order_id: cleanRzpOrderId,
+        razorpay_payment_id: cleanRzpPaymentId,
+        payment_order_id: cleanPaymentOrderId,
+        paid_at: paidAtIso,
+        selected_carrier_id: session.selectedRate ? String(session.selectedRate.carrier_id ?? '') : null,
+        selected_courier_id: session.selectedRate ? String(session.selectedRate.courier_id ?? '') : null,
+        selected_product_id: session.selectedRate ? String(session.selectedRate.product_id ?? '') : null,
+        selected_service_name: session.selectedRate?.service_name || null,
+        notes: orderNotes,
+        delivery_city: session.deliveryCity || null,
+        delivery_state: session.deliveryState || null,
+        recipient_name: session.recipientName || null,
+        recipient_phone: session.recipientPhone || null,
+        selected_rate_snapshot: session.selectedRate || null,
+        shipping_rate_options: Array.isArray(session.rateList) ? session.rateList.map(({ raw, ...r }) => r) : null,
+        quoted_weight_kg: session.packageWeightKg ?? null,
+        package_weight_kg: session.packageWeightKg ?? null,
+        package_length_cm: session.packageDimensions?.length ?? null,
+        package_width_cm: session.packageDimensions?.width ?? null,
+        package_height_cm: session.packageDimensions?.height ?? null,
+        items: keyedItems.map((item) => ({
+          product_id: item.product_id,
+          product_title: String(item.product_title).trim(),
+          product_image: item.product_image || null,
+          variant_id: item.variant_id || null,
+          variant_name: item.variant_name || 'Standard Pack',
+          unit_price: roundMoney(item.unit_price),
+          quantity: Number(item.quantity),
+          total_price: roundMoney(item.total_price),
+          shipping_weight: item.shipping_weight ?? null,
+          customization_note: item.customization_note || item.customizationNote || item.instruction || item.notes || null,
+          line_key: item.line_key,
+        })),
+      };
+
+      const { data: rpcData, error: rpcErr } = await db.rpc('finalize_payment_order_atomic', { p_payload: rpcPayload });
+      const isMissingRpc = rpcErr && (
+        rpcErr.code === 'PGRST202' ||
+        rpcErr.code === '42883' ||
+        /finalize_payment_order_atomic/i.test(String(rpcErr.message || ''))
+      );
+      const requireAtomicRpc = db === supabase || process.env.NODE_ENV === 'production';
+
+      if (rpcErr && (!isMissingRpc || requireAtomicRpc)) {
+        if (cleanRzpOrderId) {
+          await safeUpdatePaymentSession(cleanRzpOrderId, { last_error: rpcErr.message }, db, { preservePaid: true });
+        }
+        await logPaymentEvent({
+          eventType: 'order_finalized',
+          source,
+          razorpayOrderId: cleanRzpOrderId,
+          razorpayPaymentId: cleanRzpPaymentId,
+          status: 'failed',
+          errorMessage: rpcErr.message,
+        });
+        throw new Error(`Atomic payment finalization failed${isMissingRpc ? ' (Migration 38 RPC unavailable)' : ''}: ${rpcErr.message}`);
+      }
+
+      if (!rpcErr && rpcData?.order) {
+        const atomicOrder = {
+          ...rpcData.order,
+          order_items: Array.isArray(rpcData.order_items) ? rpcData.order_items : [],
+        };
+        if (session && cleanRzpOrderId) {
+          session.status = 'paid';
+          paymentSessions.set(cleanRzpOrderId, session);
+        }
+
+        const action = rpcData.action || 'created';
+        if (action === 'duplicate') {
+          console.log('[ORDER FINALIZATION] Order already exists and is paid (atomic DB duplicate prevented):', atomicOrder.order_number);
+          await logPaymentEvent({
+            eventType: 'order_finalized',
+            source,
+            razorpayOrderId: cleanRzpOrderId,
+            razorpayPaymentId: cleanRzpPaymentId,
+            orderId: atomicOrder.id,
+            status: 'duplicate',
+            details: { silentRecovery: isSilentRecovery, atomicRpc: true },
+          });
+          return atomicOrder;
+        }
+
+        // Coupon usage is recorded transactionally inside finalize_payment_order_atomic for created & transitioned orders.
+        await logPaymentEvent({
+          eventType: 'order_finalized',
+          source,
+          razorpayOrderId: cleanRzpOrderId,
+          razorpayPaymentId: cleanRzpPaymentId,
+          orderId: atomicOrder.id,
+          status: isSilentRecovery ? 'recovered' : 'processed',
+          details: { silentRecovery: isSilentRecovery, atomicRpc: true, action },
+        });
+
+        if (!isSilentRecovery) {
+          triggerEventAsync('ORDER_CONFIRMED', {
+            order: atomicOrder,
+            orderId: atomicOrder.id,
+            orderNumber: atomicOrder.order_number,
+          });
+        }
+        return atomicOrder;
+      }
+
+      if (isMissingRpc) {
+        console.warn('[ORDER FINALIZATION] finalize_payment_order_atomic RPC not found in non-production test; using mock fallback.');
+      }
+    }
+
+    // Legacy non-transactional JS fallback is strictly forbidden in production or against live Supabase
+    if (db === supabase || process.env.NODE_ENV === 'production') {
+      throw new Error('Legacy non-transactional order finalization fallback is disabled in production. Ensure Migration 38 is applied.');
+    }
+
+    // ── FALLBACK PATH (for pre-Migration-38 environments or isolated test DB mocks) ────────────────
+    const attachMissingOrderItems = async (targetOrder) => {
+      if ((!targetOrder.order_items || targetOrder.order_items.length === 0) && keyedItems.length > 0) {
+        const missingItemRows = keyedItems.map((item) => ({
+          order_id: targetOrder.id,
+          product_id: item.product_id,
+          product_title: item.product_title,
+          product_image: item.product_image || null,
+          variant_id: item.variant_id || null,
+          variant_name: item.variant_name || 'Standard Pack',
+          unit_price: roundMoney(item.unit_price),
+          quantity: item.quantity,
+          total_price: roundMoney(item.total_price),
+          shipping_weight: item.shipping_weight || null,
+          customization_note: item.customization_note || null,
+          ...(item.line_key ? { line_key: item.line_key } : {}),
+        }));
+        const { data: attachedItems, error: attachErr } = await db.from('order_items').insert(missingItemRows).select();
+        if (attachErr || !attachedItems?.length) {
+          throw new Error(`Failed attaching items to existing order ${targetOrder.order_number}: ${attachErr?.message || 'no rows returned'}`);
+        }
+        return attachedItems;
+      }
+      return null;
+    };
+
+    // Idempotency check: check if order already created in Supabase
+    const existingOrder = await findExistingOrderByRazorpay({ razorpay_order_id, razorpay_payment_id }, db);
+
     if (existingOrder) {
+      const attachedItems = await attachMissingOrderItems(existingOrder);
+      if (attachedItems) existingOrder.order_items = attachedItems;
       const isAlreadyPaid = String(existingOrder.payment_status || '').toLowerCase() === 'paid';
 
       if (isAlreadyPaid) {
+        if (razorpay_order_id) {
+          await safeUpdatePaymentSession(razorpay_order_id, {
+            status: 'paid',
+            razorpay_payment_id: razorpay_payment_id || existingOrder.razorpay_payment_id || null,
+            reconciled_at: new Date().toISOString(),
+            last_error: null,
+          }, db);
+        }
         console.log('[ORDER FINALIZATION] Order already exists and is paid (idempotent duplicate prevented):', existingOrder.order_number);
+        await logPaymentEvent({
+          eventType: 'order_finalized',
+          source,
+          razorpayOrderId: razorpay_order_id,
+          razorpayPaymentId: razorpay_payment_id,
+          orderId: existingOrder.id,
+          status: 'duplicate',
+          details: { silentRecovery: isSilentRecovery },
+        });
         return existingOrder;
       }
 
       // Existing pending order found: update it to paid rather than returning pending status
       console.log(`[ORDER FINALIZATION] Existing pending order found: ${existingOrder.order_number}. Updating to paid...`);
-      const nowIso = new Date().toISOString();
+      const nowIso = paidAtOverride || new Date().toISOString();
       const finalPaymentId = razorpay_payment_id || existingOrder.payment_id || razorpay_order_id;
 
       const updatePayload = {
@@ -626,66 +1020,39 @@ export const finalizeOrderFromPayment = async ({
       existingOrder.razorpay_order_id = razorpay_order_id || existingOrder.razorpay_order_id;
       existingOrder.paid_at = nowIso;
 
-      // If existing pending order was missing order_items, attach them from session
-      if ((!existingOrder.order_items || existingOrder.order_items.length === 0) && session?.items?.length > 0) {
-        try {
-          const missingItemRows = session.items.map((item) => ({
-            order_id: existingOrder.id,
-            product_id: item.product_id,
-            product_title: item.product_title,
-            product_image: item.product_image || null,
-            variant_id: item.variant_id || null,
-            variant_name: item.variant_name || 'Standard Pack',
-            unit_price: item.unit_price,
-            quantity: item.quantity,
-            total_price: item.total_price,
-            shipping_weight: item.shipping_weight || null,
-            customization_note: item.customization_note || null,
-          }));
-          const { data: attachedItems } = await supabase.from('order_items').insert(missingItemRows).select();
-          if (attachedItems) existingOrder.order_items = attachedItems;
-        } catch (itemAttachErr) {
-          console.warn('[ORDER FINALIZATION] Notice attaching items to existing pending order:', itemAttachErr.message);
-        }
-      }
-
       if (razorpay_order_id) {
-        await setSessionStatus(razorpay_order_id, 'paid');
+        await safeUpdatePaymentSession(razorpay_order_id, {
+          status: 'paid',
+          razorpay_payment_id: razorpay_payment_id || null,
+          reconciled_at: new Date().toISOString(),
+          last_error: null,
+        }, db);
       }
 
-      // Trigger ORDER_CONFIRMED WhatsApp notification (deduplication key prevents duplicate sends)
-      triggerEventAsync('ORDER_CONFIRMED', {
-        order: existingOrder,
+      await logPaymentEvent({
+        eventType: 'order_finalized',
+        source,
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
         orderId: existingOrder.id,
-        orderNumber: existingOrder.order_number,
+        status: isSilentRecovery ? 'recovered' : 'processed',
+        details: { silentRecovery: isSilentRecovery },
       });
+
+      if (!isSilentRecovery) {
+        triggerEventAsync('ORDER_CONFIRMED', {
+          order: existingOrder,
+          orderId: existingOrder.id,
+          orderNumber: existingOrder.order_number,
+        });
+      }
 
       return existingOrder;
     }
 
+  const orderNumber = generatedOrderNumber;
 
-  // Get session data
-  let session = sessionOverride || await loadSession(razorpay_order_id);
-
-  // Validate captured amount and currency against session
-  if (capturedAmount && session) {
-    const expectedPaise = session.amountInPaise || Math.round(Number(session.grandTotal || 0) * 100);
-    if (expectedPaise) {
-      if (Number(capturedAmount) !== Number(expectedPaise)) {
-        console.error(`[PAYMENT SECURITY] Exact amount mismatch for ${razorpay_order_id}: Expected ${expectedPaise} paise, received ${capturedAmount} paise.`);
-        throw new Error(`Payment amount mismatch: Expected ₹${(expectedPaise / 100).toFixed(2)} (${expectedPaise} paise), received ₹${(capturedAmount / 100).toFixed(2)} (${capturedAmount} paise)`);
-      }
-    }
-  }
-
-  if (capturedCurrency && String(capturedCurrency).toUpperCase() !== 'INR') {
-    console.error(`[PAYMENT SECURITY] Currency mismatch for ${razorpay_order_id}: Expected INR, received ${capturedCurrency}.`);
-    throw new Error(`Payment currency mismatch: Expected INR, received ${capturedCurrency}`);
-  }
-
-  const orderNumber = `MIL-${Date.now().toString().slice(-6)}`;
-
-  // Base order payload — only columns guaranteed to exist in the schema
+  // Base order payload — includes Razorpay identifiers directly so DB unique index enforces single-order atomicity
   const baseOrderPayload = {
     order_number: orderNumber,
     user_id: session?.user_id || null,
@@ -694,59 +1061,62 @@ export const finalizeOrderFromPayment = async ({
     customer_phone: session?.customerPhone || '',
     shipping_address: session?.shippingAddress || '',
     pincode: session?.pincode || '',
-    subtotal: session?.subtotal || 0,
-    delivery_fee: session?.deliveryFee || 0,
-    discount_amount: session?.discountAmount || 0,
+    subtotal: roundMoney(session?.subtotal || 0),
+    delivery_fee: roundMoney(session?.deliveryFee || 0),
+    discount_amount: roundMoney(session?.discountAmount || 0),
     coupon_id: session?.coupon_id || null,
     coupon_code: session?.coupon_code || null,
-    grand_total: session?.grandTotal || 0,
+    grand_total: roundMoney(session?.grandTotal || 0),
     payment_method: 'razorpay',
     payment_id: razorpay_payment_id || razorpay_order_id || null,
+    razorpay_order_id: razorpay_order_id || null,
+    razorpay_payment_id: razorpay_payment_id || null,
+    paid_at: paidAtIso,
     payment_status: 'paid',
     order_status: 'confirmed',
-    // Shipments are created manually by admin (Orders Log → Create Shipment), never on payment
     shipment_status: 'not_created',
-    // ── Stored Shiprath rate quote — used for booking, prevents re-fetch/drift ──
-    // IDs are stored exactly as the Rate API returned them: an empty courier_id stays "".
     selected_carrier_id: session?.selectedRate ? String(session.selectedRate.carrier_id ?? '') : null,
     selected_courier_id: session?.selectedRate ? String(session.selectedRate.courier_id ?? '') : null,
     selected_product_id: session?.selectedRate ? String(session.selectedRate.product_id ?? '') : null,
     selected_service_name: session?.selectedRate?.service_name || null,
-    // Courier cost of the selected rate (differs from delivery_fee when free delivery applied)
-    selected_delivery_fee: session?.courierFee ?? session?.deliveryFee ?? 0,
+    selected_delivery_fee: roundMoney(session?.courierFee ?? session?.deliveryFee ?? 0),
   };
 
   if (!session) {
-    console.error(`[ORDER FINALIZATION] ⚠️ No payment session in memory for ${razorpay_order_id} (server restarted between checkout and payment?). Order will be created from payment data only — admin must review items/address.`);
+    console.error(`[ORDER FINALIZATION] ⚠️ No payment session in memory or DB for ${razorpay_order_id}.`);
   }
 
   let newOrder = null;
 
-  // The recipient is also written into the notes so admin sees it even before migration 25 adds
-  // the recipient_name / recipient_phone columns.
-  const recipientNote = session?.recipientName
-    ? `Deliver to: ${session.recipientName} (${session.recipientPhone})`
-    : null;
-  const orderNotes = [recipientNote, session?.notes].filter(Boolean).join(' | ') || null;
-
   try {
-    // Try inserting with notes column first
-    let { data: orderRow, error: insertErr } = await supabase
-      .from('orders')
-      .insert([{ ...baseOrderPayload, notes: orderNotes }])
-      .select()
-      .single();
+    // Resilient insert: automatically drops missing optional columns (e.g. paid_at / notes under PGRST204)
+    // and catches DB unique constraint conflict (23505) on multi-instance races.
+    const { data: orderRow, error: insertErr, duplicateConflict, skipped: insertSkipped } = await insertOrderResilient({
+      ...baseOrderPayload,
+      notes: orderNotes,
+    }, db);
 
-    // If notes column doesn't exist in schema, retry without it
-    if (insertErr && (insertErr.message?.toLowerCase().includes('notes') || insertErr.code === '42703')) {
-      console.warn('[PAYMENT] notes column not in schema, retrying without it');
-      const retry = await supabase
-        .from('orders')
-        .insert([baseOrderPayload])
-        .select()
-        .single();
-      orderRow = retry.data;
-      insertErr = retry.error;
+    if (duplicateConflict) {
+      const winnerOrder = await findExistingOrderByRazorpay({ razorpay_order_id, razorpay_payment_id }, db);
+      if (winnerOrder) {
+        console.log('[ORDER FINALIZATION] Resolved multi-instance insert conflict idempotently:', winnerOrder.order_number);
+        await safeUpdatePaymentSession(razorpay_order_id, {
+          status: 'paid',
+          razorpay_payment_id: razorpay_payment_id || null,
+          reconciled_at: new Date().toISOString(),
+          last_error: null,
+        }, db);
+        await logPaymentEvent({
+          eventType: 'order_finalized',
+          source,
+          razorpayOrderId: razorpay_order_id,
+          razorpayPaymentId: razorpay_payment_id,
+          orderId: winnerOrder.id,
+          status: 'duplicate',
+          details: { resolvedVia: 'unique_constraint_23505', silentRecovery: isSilentRecovery },
+        });
+        return winnerOrder;
+      }
     }
 
     if (insertErr || !orderRow) {
@@ -754,13 +1124,16 @@ export const finalizeOrderFromPayment = async ({
       throw new Error(`Order database insert failed: ${insertErr?.message || 'no data returned'}`);
     }
 
+    if (insertSkipped.length) {
+      console.warn(`[ORDER FINALIZATION] Optional columns omitted on insert (run migration 37): ${insertSkipped.join(', ')}`);
+    }
+
     newOrder = orderRow;
 
-    // Optional columns (added by migration 15 & 23) — written separately so a missing column never
+    // Optional columns (added by migration 15 & 23 & 25) — written separately so a missing column never
     // blocks order creation after a successful payment.
-    const nowIso = new Date().toISOString();
     const { skipped: skippedCols } = await safeUpdateOrder(newOrder.id, {
-      paid_at: nowIso,
+      paid_at: paidAtIso,
       razorpay_order_id: razorpay_order_id || null,
       razorpay_payment_id: razorpay_payment_id || null,
       delivery_city: session?.deliveryCity || null,
@@ -775,9 +1148,9 @@ export const finalizeOrderFromPayment = async ({
       package_width_cm: session?.packageDimensions?.width ?? null,
       package_height_cm: session?.packageDimensions?.height ?? null,
     });
-    newOrder.paid_at = nowIso;
+    newOrder.paid_at = newOrder.paid_at || paidAtIso;
     if (skippedCols.length) {
-      console.warn(`[ORDER FINALIZATION] Columns missing in orders table (run scripts/15_shipping_automation_columns.sql or scripts/23_update_cancellation_policy_90_10.sql): ${skippedCols.join(', ')}`);
+      console.warn(`[ORDER FINALIZATION] Columns missing in orders table (run migration scripts): ${skippedCols.join(', ')}`);
     }
     Object.assign(newOrder, {
       delivery_city: session?.deliveryCity || null,
@@ -811,14 +1184,14 @@ export const finalizeOrderFromPayment = async ({
         total_price: item.total_price,
       }));
 
-      let { data: insertedItems, error: itemsErr } = await supabase
+      let { data: insertedItems, error: itemsErr } = await db
         .from('order_items')
         .insert(orderItemsRows)
         .select();
 
       if (itemsErr) {
         console.warn('[PAYMENT] order_items full insert failed, retrying with guaranteed columns:', itemsErr.message);
-        const { data: fbItems, error: fbErr } = await supabase
+        const { data: fbItems, error: fbErr } = await db
           .from('order_items')
           .insert(guaranteedItemRows)
           .select();
@@ -837,7 +1210,12 @@ export const finalizeOrderFromPayment = async ({
       // ATOMICITY ROLLBACK: If all order items inserts failed, roll back the created order row
       if (!insertedItems || insertedItems.length === 0) {
         console.error(`[PAYMENT ATOMICITY] Failed to insert order items for order ${newOrder.id}. Rolling back order row to prevent orphaned record...`);
-        await supabase.from('orders').delete().eq('id', newOrder.id);
+        const { error: rollbackErr } = await (db === supabase
+          ? supabase.from('orders').delete().eq('id', newOrder.id)
+          : db.from('orders').delete().eq('id', newOrder.id));
+        if (rollbackErr) {
+          console.error(`[PAYMENT ATOMICITY] CRITICAL: Rollback delete failed for orphan order ${newOrder.id}:`, rollbackErr.message);
+        }
         throw new Error(`Failed to persist order items for order ${newOrder.order_number}. Order row was safely rolled back.`);
       }
 
@@ -845,66 +1223,58 @@ export const finalizeOrderFromPayment = async ({
     }
 
     // Record Coupon Usage safely upon successful order completion
-    if (session?.coupon_id || session?.coupon_code) {
-      try {
-        const cCode = session.coupon_code;
-        const cId = session.coupon_id;
-
-        // Increment coupon usage_count
-        const { data: cData } = await supabase
-          .from('coupons')
-          .select('id, usage_count')
-          .or(`id.eq.${cId || '00000000-0000-0000-0000-000000000000'},code.eq.${cCode}`)
-          .maybeSingle();
-
-        if (cData) {
-          await supabase
-            .from('coupons')
-            .update({
-              usage_count: Number(cData.usage_count || 0) + 1,
-              updated_at: new Date().toISOString()
-            })
-            .eq('id', cData.id);
-
-          // Record entry in coupon_usages
-          if (session.user_id) {
-            await supabase
-              .from('coupon_usages')
-              .insert([{
-                coupon_id: cData.id,
-                user_id: session.user_id,
-                order_id: newOrder.id,
-                discount_amount: session.discountAmount || 0,
-              }]);
-          }
-        }
-      } catch (couponUsageErr) {
-        console.warn('Coupon usage record notice:', couponUsageErr.message);
-      }
-    }
+    await recordCouponUsageForOrder(session, newOrder, db);
   } catch (e) {
     console.error('[PAYMENT] Exception creating finalized order:', e.message);
-    throw e; // Re-throw so verifyRazorpayPayment returns a 500
+    if (razorpay_order_id) {
+      await safeUpdatePaymentSession(razorpay_order_id, { last_error: e.message }, db, { preservePaid: true });
+    }
+    await logPaymentEvent({
+      eventType: 'order_finalized',
+      source,
+      razorpayOrderId: razorpay_order_id,
+      razorpayPaymentId: razorpay_payment_id,
+      status: 'failed',
+      errorMessage: e.message,
+    });
+    throw e; // Re-throw so verify/webhook returns 500 and can retry safely
   }
 
   // Made-to-order model: no numerical stock deduction on verified payment.
 
   // Update session status to paid
-  if (session) {
+  if (session && razorpay_order_id) {
     session.status = 'paid';
-    await setSessionStatus(razorpay_order_id, 'paid');
+    await safeUpdatePaymentSession(razorpay_order_id, {
+      status: 'paid',
+      razorpay_payment_id: razorpay_payment_id || null,
+      reconciled_at: new Date().toISOString(),
+      last_error: null,
+    }, db);
   }
 
   if (!newOrder) {
     throw new Error('Order could not be persisted to the database after payment verification');
   }
 
-  // Asynchronously dispatch WhatsApp customer order confirmation (strictly 3 events: confirmed, shipped, delivered)
-  triggerEventAsync('ORDER_CONFIRMED', {
-    order: newOrder,
+  await logPaymentEvent({
+    eventType: 'order_finalized',
+    source,
+    razorpayOrderId: razorpay_order_id,
+    razorpayPaymentId: razorpay_payment_id,
     orderId: newOrder.id,
-    orderNumber: newOrder.order_number,
+    status: isSilentRecovery ? 'recovered' : 'processed',
+    details: { silentRecovery: isSilentRecovery },
   });
+
+  // Asynchronously dispatch WhatsApp customer order confirmation unless suppressed (e.g. historical silent recovery)
+  if (!isSilentRecovery) {
+    triggerEventAsync('ORDER_CONFIRMED', {
+      order: newOrder,
+      orderId: newOrder.id,
+      orderNumber: newOrder.order_number,
+    });
+  }
 
   return newOrder;
 
@@ -944,22 +1314,109 @@ export const verifyRazorpayPayment = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid payment signature. Payment not verified.' });
     }
 
-    // Finalize order into database
+    // Finalize order into database (signature HMAC verifies payment_id belongs to rzpOrderId)
     const order = await finalizeOrderFromPayment({
       razorpay_order_id: rzpOrderId,
       razorpay_payment_id,
+      paymentOrderId: rzpOrderId,
       razorpay_signature,
+      source: 'verify',
     });
 
     return res.json({
       success: true,
       message: 'Payment verified and order confirmed successfully',
       orderId: order.id || order.order_number,
+      orderNumber: order.order_number || null,
       order,
     });
   } catch (error) {
     console.error('Error verifying payment:', error);
     res.status(500).json({ success: false, message: 'Error verifying payment', error: error.message });
+  }
+};
+
+/**
+ * 3B. PAYMENT SESSION STATUS & ON-DEMAND RECOVERY CHECK
+ * GET /api/payments/status/:razorpayOrderId
+ */
+export const getPaymentSessionStatus = async (req, res) => {
+  try {
+    const { razorpayOrderId } = req.params;
+    if (!razorpayOrderId) {
+      return res.status(400).json({ success: false, message: 'razorpayOrderId is required' });
+    }
+
+    const reqUserId = req.user ? (req.user.id || req.user._id) : null;
+    const isAdmin = req.user?.role === 'admin';
+
+    // 1. Check if order already exists in orders table
+    let existingOrder = await findExistingOrderByRazorpay({ razorpay_order_id: razorpayOrderId });
+    if (existingOrder) {
+      if (!isAdmin && existingOrder.user_id && String(existingOrder.user_id) !== String(reqUserId)) {
+        return res.status(403).json({ success: false, message: 'Access denied' });
+      }
+      if (String(existingOrder.payment_status || '').toLowerCase() === 'paid') {
+        return res.json({
+          success: true,
+          finalized: true,
+          status: 'paid',
+          orderId: existingOrder.id,
+          orderNumber: existingOrder.order_number,
+        });
+      }
+    }
+
+    // 2. Load session & enforce ownership
+    const session = await loadSession(razorpayOrderId);
+    if (!session) {
+      return res.status(404).json({ success: false, finalized: false, message: 'Payment session not found' });
+    }
+    if (!isAdmin && session.user_id && String(session.user_id) !== String(reqUserId)) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    // 3. If still created, perform safe on-demand Razorpay API check to recover missed callbacks immediately
+    if (session.status === 'created' && process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
+      try {
+        const expectedPaise = Number(session.amountInPaise || Math.round(Number(session.grandTotal || 0) * 100));
+        const rzpCheck = await fetchCapturedPaymentFromRazorpay(razorpayOrderId, expectedPaise);
+        if (rzpCheck?.payment) {
+          const recovered = await finalizeOrderFromPayment({
+            razorpay_order_id: razorpayOrderId,
+            razorpay_payment_id: rzpCheck.payment.id,
+            paymentOrderId: rzpCheck.payment.order_id,
+            capturedAmount: rzpCheck.payment.amount,
+            capturedCurrency: rzpCheck.payment.currency,
+            paidAtOverride: rzpCheck.payment.created_at
+              ? new Date(rzpCheck.payment.created_at * 1000).toISOString()
+              : null,
+            sessionOverride: session,
+            source: 'status_poll',
+          });
+          return res.json({
+            success: true,
+            finalized: true,
+            status: 'paid',
+            orderId: recovered.id,
+            orderNumber: recovered.order_number,
+          });
+        }
+      } catch (pollErr) {
+        console.warn(`[PAYMENT STATUS] On-demand Razorpay check notice for ${razorpayOrderId}:`, pollErr.message);
+      }
+    }
+
+    return res.json({
+      success: true,
+      finalized: false,
+      status: session.status || 'created',
+      orderId: null,
+      orderNumber: null,
+    });
+  } catch (error) {
+    console.error('Error in getPaymentSessionStatus:', error);
+    return res.status(500).json({ success: false, message: 'Error checking payment status' });
   }
 };
 
@@ -971,7 +1428,7 @@ export const cancelPaymentSession = async (req, res) => {
   try {
     const { razorpay_order_id } = req.body;
     if (razorpay_order_id) {
-      await setSessionStatus(razorpay_order_id, 'cancelled');
+      await setSessionStatus(razorpay_order_id, 'cancelled', {}, { preservePaid: true });
     }
     console.log('[PAYMENT SESSION CANCELLED] No order created in database for:', razorpay_order_id);
     return res.json({ success: true, message: 'Payment session marked as cancelled. No order created.' });
@@ -988,7 +1445,7 @@ export const failPaymentSession = async (req, res) => {
   try {
     const { razorpay_order_id } = req.body;
     if (razorpay_order_id) {
-      await setSessionStatus(razorpay_order_id, 'failed');
+      await setSessionStatus(razorpay_order_id, 'failed', {}, { preservePaid: true });
     }
     console.log('[PAYMENT SESSION FAILED] No order created in database for:', razorpay_order_id);
     return res.json({ success: true, message: 'Payment session marked as failed. No order created.' });
@@ -1002,68 +1459,183 @@ export const failPaymentSession = async (req, res) => {
  * POST /api/payments/webhook
  */
 export const handleRazorpayWebhook = async (req, res) => {
+  let parsedRzpOrderId = null;
+  let parsedRzpPaymentId = null;
+  let parsedEvent = 'unknown';
+  const endpointPath = req.originalUrl || req.url || '/api/payments/webhook';
+
   try {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
     const receivedSignature = req.headers['x-razorpay-signature'];
 
     // req.body will be a raw Buffer (due to express.raw middleware in server.js)
     const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body));
 
     if (!webhookSecret) {
-      console.error('[WEBHOOK] RAZORPAY_WEBHOOK_SECRET and RAZORPAY_KEY_SECRET not configured on server. Rejecting webhook to prevent unverified execution.');
+      console.error('[WEBHOOK] RAZORPAY_WEBHOOK_SECRET is not configured on server. Rejecting webhook (API key secret fallback disabled).');
+      await logPaymentEvent({
+        eventType: 'webhook',
+        source: 'webhook',
+        status: 'rejected',
+        details: { endpoint: endpointPath },
+        errorMessage: 'RAZORPAY_WEBHOOK_SECRET not configured',
+      });
       return res.status(500).json({ status: 'server_configuration_error' });
-    } else if (!receivedSignature) {
+    }
+    if (!receivedSignature) {
       console.warn('[WEBHOOK] No x-razorpay-signature header received — rejecting');
+      await logPaymentEvent({
+        eventType: 'webhook',
+        source: 'webhook',
+        status: 'rejected',
+        details: { endpoint: endpointPath },
+        errorMessage: 'Missing x-razorpay-signature header',
+      });
       return res.status(400).json({ status: 'missing_signature' });
-    } else {
-      const hmac = crypto.createHmac('sha256', webhookSecret);
-      hmac.update(rawBody);
-      const expectedSignature = hmac.digest('hex');
+    }
 
-      if (!signaturesMatch(expectedSignature, receivedSignature)) {
-        console.warn('[WEBHOOK] Invalid Razorpay webhook signature');
-        return res.status(400).json({ status: 'invalid_signature' });
-      }
+    const hmac = crypto.createHmac('sha256', webhookSecret);
+    hmac.update(rawBody);
+    const expectedSignature = hmac.digest('hex');
+
+    if (!signaturesMatch(expectedSignature, receivedSignature)) {
+      console.warn('[WEBHOOK] Invalid Razorpay webhook signature');
+      await logPaymentEvent({
+        eventType: 'webhook',
+        source: 'webhook',
+        status: 'rejected',
+        details: { endpoint: endpointPath },
+        errorMessage: 'Invalid webhook signature',
+      });
+      return res.status(400).json({ status: 'invalid_signature' });
     }
 
     // Parse the raw body as JSON for event processing
     const bodyData = Buffer.isBuffer(rawBody) ? JSON.parse(rawBody.toString('utf8')) : req.body;
-    const event = bodyData.event;
+    parsedEvent = bodyData.event || 'unknown';
     const payload = bodyData.payload;
 
-    console.log('[WEBHOOK RECEIVED] Event:', event);
+    const paymentEntity = payload?.payment?.entity;
+    const orderEntity = payload?.order?.entity;
+    parsedRzpOrderId = paymentEntity?.order_id || orderEntity?.id || null;
+    parsedRzpPaymentId = paymentEntity?.id || null;
 
-    if (event === 'payment.captured' || event === 'payment.authorized' || event === 'order.paid') {
-      const paymentEntity = payload?.payment?.entity;
-      const orderEntity = payload?.order?.entity;
+    console.log(`[WEBHOOK RECEIVED] Endpoint: ${endpointPath} | Event: ${parsedEvent} | Order: ${parsedRzpOrderId} | Payment: ${parsedRzpPaymentId}`);
 
-      const razorpay_order_id = paymentEntity?.order_id || orderEntity?.id;
-      const razorpay_payment_id = paymentEntity?.id;
-
-      const capturedAmount = paymentEntity?.amount || orderEntity?.amount_paid || orderEntity?.amount;
-      const capturedCurrency = paymentEntity?.currency || orderEntity?.currency || 'INR';
-
-      if (razorpay_order_id && razorpay_payment_id) {
-        await finalizeOrderFromPayment({
-          razorpay_order_id,
-          razorpay_payment_id,
-          capturedAmount,
-          capturedCurrency,
+    if (parsedEvent === 'payment.captured' || parsedEvent === 'order.paid' || parsedEvent === 'payment.authorized') {
+      if (orderEntity?.id && paymentEntity?.order_id && String(orderEntity.id).trim() !== String(paymentEntity.order_id).trim()) {
+        const mismatchMsg = `Webhook payment/order mismatch: payment.order_id=${paymentEntity.order_id}, order.id=${orderEntity.id}`;
+        console.error('[WEBHOOK]', mismatchMsg);
+        await logPaymentEvent({
+          eventType: parsedEvent,
+          source: 'webhook',
+          razorpayOrderId: parsedRzpOrderId,
+          razorpayPaymentId: parsedRzpPaymentId,
+          status: 'rejected',
+          errorMessage: mismatchMsg,
         });
-      } else if (razorpay_order_id && event === 'order.paid') {
-        console.log(`[WEBHOOK] order.paid received for ${razorpay_order_id} without payment ID; awaiting payment.captured event.`);
+        return res.status(400).json({ status: 'payment_order_mismatch', error: mismatchMsg });
       }
-    } else if (event === 'payment.failed') {
-      const paymentEntity = payload?.payment?.entity;
+
+      let razorpay_order_id = parsedRzpOrderId;
+      let razorpay_payment_id = parsedRzpPaymentId;
+      let paymentOrderId = paymentEntity?.order_id || null;
+      let capturedAmount = paymentEntity?.amount || orderEntity?.amount_paid || orderEntity?.amount;
+      let capturedCurrency = paymentEntity?.currency || orderEntity?.currency || 'INR';
+      let paidAtOverride = paymentEntity?.created_at
+        ? new Date(paymentEntity.created_at * 1000).toISOString()
+        : null;
+
+      // Never finalize an uncaptured authorized-only event without verifying capture on Razorpay
+      if (parsedEvent === 'payment.authorized' && paymentEntity?.captured !== true && paymentEntity?.status !== 'captured') {
+        const verified = razorpay_order_id ? await fetchCapturedPaymentFromRazorpay(razorpay_order_id) : null;
+        if (!verified?.payment) {
+          await logPaymentEvent({
+            eventType: parsedEvent,
+            source: 'webhook',
+            razorpayOrderId: razorpay_order_id,
+            razorpayPaymentId: razorpay_payment_id,
+            status: 'received',
+            details: { note: 'Awaiting capture before order finalization' },
+          });
+          return res.json({ status: 'awaiting_capture' });
+        }
+        razorpay_payment_id = verified.payment.id;
+        paymentOrderId = verified.payment.order_id;
+        capturedAmount = verified.payment.amount;
+        capturedCurrency = verified.payment.currency;
+        paidAtOverride = verified.payment.created_at ? new Date(verified.payment.created_at * 1000).toISOString() : paidAtOverride;
+      }
+
+      // If order.paid arrived without paymentEntity.id, fetch captured payment from Razorpay immediately
+      if (razorpay_order_id && !razorpay_payment_id) {
+        const fetched = await fetchCapturedPaymentFromRazorpay(razorpay_order_id);
+        if (fetched?.payment) {
+          razorpay_payment_id = fetched.payment.id;
+          paymentOrderId = fetched.payment.order_id;
+          capturedAmount = fetched.payment.amount;
+          capturedCurrency = fetched.payment.currency;
+          paidAtOverride = fetched.payment.created_at ? new Date(fetched.payment.created_at * 1000).toISOString() : paidAtOverride;
+        }
+      }
+
+      if (!razorpay_order_id || !razorpay_payment_id) {
+        const msg = `Webhook ${parsedEvent} could not resolve captured payment for order ${razorpay_order_id || 'unknown'}`;
+        console.error('[WEBHOOK]', msg);
+        await logPaymentEvent({
+          eventType: parsedEvent,
+          source: 'webhook',
+          razorpayOrderId: razorpay_order_id,
+          razorpayPaymentId: razorpay_payment_id,
+          status: 'failed',
+          errorMessage: msg,
+        });
+        // Return 500 so Razorpay retries instead of silently dropping the paid event
+        return res.status(500).json({ status: 'retry_required', error: msg });
+      }
+
+      await finalizeOrderFromPayment({
+        razorpay_order_id,
+        razorpay_payment_id,
+        paymentOrderId,
+        capturedAmount,
+        capturedCurrency,
+        paidAtOverride,
+        source: 'webhook',
+      });
+    } else if (parsedEvent === 'payment.failed') {
       const razorpay_order_id = paymentEntity?.order_id;
       if (razorpay_order_id) {
-        await setSessionStatus(razorpay_order_id, 'failed');
+        // Never overwrite an already-paid session with 'failed' from an older retry attempt
+        const existingPaid = await findExistingOrderByRazorpay({ razorpay_order_id });
+        if (!existingPaid) {
+          await setSessionStatus(razorpay_order_id, 'failed', {
+            last_error: paymentEntity?.error_description || 'Payment failed',
+          }, { preservePaid: true });
+        }
+        await logPaymentEvent({
+          eventType: parsedEvent,
+          source: 'webhook',
+          razorpayOrderId: razorpay_order_id,
+          razorpayPaymentId: paymentEntity?.id || null,
+          status: 'processed',
+          details: { error_code: paymentEntity?.error_code || null },
+        });
       }
     }
 
     return res.json({ status: 'ok' });
   } catch (error) {
     console.error('Error handling Razorpay webhook:', error);
-    res.status(500).json({ status: 'error', error: error.message });
+    await logPaymentEvent({
+      eventType: parsedEvent,
+      source: 'webhook',
+      razorpayOrderId: parsedRzpOrderId,
+      razorpayPaymentId: parsedRzpPaymentId,
+      status: 'failed',
+      errorMessage: error.message,
+    });
+    // Non-2xx causes Razorpay to automatically retry delivery
+    return res.status(500).json({ status: 'error', error: error.message });
   }
 };

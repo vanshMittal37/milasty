@@ -12,6 +12,7 @@ import wishlistRoutes from './routes/wishlistRoutes.js';
 import cartRoutes from './routes/cartRoutes.js';
 import couponRoutes from './routes/couponRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
+import { handleRazorpayWebhook } from './controllers/paymentController.js';
 import userRoutes from './routes/userRoutes.js';
 import uploadRoutes from './routes/uploadRoutes.js';
 import deliveryAreaRoutes from './routes/deliveryAreaRoutes.js';
@@ -28,6 +29,7 @@ import adminWhatsAppRoutes from './routes/adminWhatsAppRoutes.js';
 import { supabase } from './config/supabase.js';
 import { sweepConfirmedOrders } from './controllers/orderController.js';
 import { sweepShippedOrders } from './controllers/shipratController.js';
+import { reconcilePendingPaymentSessions } from './services/paymentReconciliationService.js';
 import { initializeWhatsApp } from './services/whatsappService.js';
 import { recoverPendingJobs } from './services/notificationQueue.js';
 
@@ -89,9 +91,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// Raw body parser for Razorpay webhook (must come BEFORE express.json)
+// Raw body parser for Razorpay webhooks (must come BEFORE express.json)
 // Razorpay signature verification requires the raw unparsed request body
-app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
+app.use(['/api/payments/webhook', '/webhook/razorpay'], express.raw({ type: 'application/json' }));
 
 // Increased Body Parser Limit for high-resolution base64 photo uploads
 app.use(express.json({ limit: '50mb' }));
@@ -107,6 +109,7 @@ app.use('/api/wishlist', wishlistRoutes);
 app.use('/api/cart', cartRoutes);
 app.use('/api/coupons', couponRoutes);
 app.use('/api/payments', paymentRoutes);
+app.post('/webhook/razorpay', handleRazorpayWebhook);
 app.use('/api/admin/cancellations', cancellationRoutes); // before /api/admin so userRoutes can't shadow it
 app.use('/api/admin/whatsapp', adminWhatsAppRoutes); // WhatsApp singleton management
 app.use('/api/admin', userRoutes);
@@ -166,6 +169,13 @@ app.listen(PORT, async () => {
   await sweepConfirmedOrders();
   // Sweep active shipped orders to automatically track and advance to out_for_delivery / delivered
   await sweepShippedOrders();
+  // Auto-reconciliation remains disabled until ENABLE_PAYMENT_RECONCILIATION=true is set after live payment verification
+  if (process.env.ENABLE_PAYMENT_RECONCILIATION === 'true') {
+    await reconcilePendingPaymentSessions();
+    setInterval(() => reconcilePendingPaymentSessions(), 3 * 60 * 1000);
+  } else {
+    console.log('[STARTUP] ⏸️ Payment auto-reconciliation paused (set ENABLE_PAYMENT_RECONCILIATION=true after live verification).');
+  }
   // Initialize WhatsApp Baileys singleton service & recover pending jobs
   try {
     await initializeWhatsApp();
@@ -173,7 +183,7 @@ app.listen(PORT, async () => {
   } catch (waErr) {
     console.warn('[STARTUP] WhatsApp initialization notice:', waErr.message);
   }
-  // Schedule sweeps every 5 minutes
+  // Schedule order & shipment sweeps every 5 minutes
   setInterval(sweepConfirmedOrders, 5 * 60 * 1000);
   setInterval(sweepShippedOrders, 5 * 60 * 1000);
 });
