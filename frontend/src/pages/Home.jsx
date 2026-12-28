@@ -474,7 +474,7 @@ export default function Home() {
               >
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
                   <ShieldCheck size={18} color="#1F6B35" />
-                  <span>No Maida & no Palm Oil</span>
+                  <span>No Maida & No Palm Oil</span>
                 </div>
                 <span style={{ color: '#E8D2B5', display: isMobile ? 'none' : 'inline' }}>•</span>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>

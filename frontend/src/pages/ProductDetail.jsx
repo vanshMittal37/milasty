@@ -1206,8 +1206,16 @@ export default function ProductDetail() {
               </button>
             </div>
 
-            {/* All India Delivery Available Badge */}
-            <AllIndiaDeliveryBadge style={{ marginTop: '1.25rem' }} />
+            {/* Dynamic Product Delivery Availability Badge */}
+            <AllIndiaDeliveryBadge
+              label={
+                product?.deliveryOptionName ||
+                product?.delivery_option_name ||
+                product?.deliveryOption?.name ||
+                'All India Delivery Available'
+              }
+              style={{ marginTop: '1.25rem' }}
+            />
 
           </div>
         </div>

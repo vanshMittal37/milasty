@@ -68,6 +68,7 @@ export default function AdminProductForm() {
     status: 'active',
     isFeatured: true,
     isBestseller: false,
+    delivery_option_id: '',
     image: '',
     secondaryImage: '',
     labReportUrl: '',
@@ -127,6 +128,14 @@ export default function AdminProductForm() {
   const [uploadingGallery, setUploadingGallery] = useState(false);
   const [uploadProgressText, setUploadProgressText] = useState('');
   const [draggedImgIdx, setDraggedImgIdx] = useState(null);
+
+  // Dynamic Product Delivery Availability Options State
+  const [deliveryOptions, setDeliveryOptions] = useState([]);
+  const [deliveryOptionsLoading, setDeliveryOptionsLoading] = useState(false);
+  const [showAddDeliveryOption, setShowAddDeliveryOption] = useState(false);
+  const [newDeliveryOptionName, setNewDeliveryOptionName] = useState('');
+  const [savingDeliveryOption, setSavingDeliveryOption] = useState(false);
+  const [deliveryOptionError, setDeliveryOptionError] = useState('');
 
   // Pre-Booking Config State
   const [prebookingEnabled, setPrebookingEnabled] = useState(false);
@@ -260,6 +269,69 @@ export default function AdminProductForm() {
     toast.info('Image removed from gallery');
   };
 
+  const fetchDeliveryOptions = async () => {
+    setDeliveryOptionsLoading(true);
+    try {
+      const res = await api.get('/delivery-options');
+      const opts = Array.isArray(res.data?.options) ? res.data.options : [];
+      setDeliveryOptions(opts);
+      setFormData((prev) => {
+        if (prev.delivery_option_id) return prev;
+        const defaultOpt =
+          opts.find((o) => String(o.name || '').trim().toLowerCase() === 'all india delivery available') ||
+          opts[0];
+        if (defaultOpt?.id && !defaultOpt.isDefaultFallback) {
+          return { ...prev, delivery_option_id: defaultOpt.id };
+        }
+        return prev;
+      });
+    } catch (err) {
+      console.error('Error loading delivery options:', err);
+    } finally {
+      setDeliveryOptionsLoading(false);
+    }
+  };
+
+  const handleSaveNewDeliveryOption = async () => {
+    const clean = newDeliveryOptionName.trim();
+    if (!clean) {
+      setDeliveryOptionError('Please enter a delivery option name.');
+      return;
+    }
+    const localDup = deliveryOptions.find(
+      (o) => String(o.name || '').trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (localDup) {
+      setDeliveryOptionError(`"${localDup.name}" already exists.`);
+      return;
+    }
+    setSavingDeliveryOption(true);
+    setDeliveryOptionError('');
+    try {
+      const res = await api.post('/delivery-options', { name: clean });
+      const created = res.data?.option;
+      if (created?.id) {
+        const refreshed = await api.get('/delivery-options');
+        const nextOpts = Array.isArray(refreshed.data?.options) ? refreshed.data.options : [...deliveryOptions, created];
+        setDeliveryOptions(nextOpts);
+        setFormData((prev) => ({ ...prev, delivery_option_id: created.id }));
+        setNewDeliveryOptionName('');
+        setShowAddDeliveryOption(false);
+        toast.success(`Added delivery option: ${created.name}`);
+      }
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Could not save delivery option.';
+      setDeliveryOptionError(msg);
+      toast.error(msg);
+    } finally {
+      setSavingDeliveryOption(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchDeliveryOptions();
+  }, []);
+
   useEffect(() => {
     if (ctxCategories && ctxCategories.length > 0) {
       setCategories(ctxCategories);
@@ -363,6 +435,7 @@ export default function AdminProductForm() {
           status: p.status || (p.is_active !== false ? 'active' : 'inactive'),
           isFeatured: p.isFeatured !== false,
           isBestseller: isBs,
+          delivery_option_id: p.delivery_option_id || p.deliveryOptionId || p.deliveryOption?.id || '',
           image: p.image || p.image_url || '',
           secondaryImage: p.secondaryImage || p.secondary_image_url || '',
           labReportUrl: p.labReportUrl || p.lab_report_url || '',
@@ -1012,6 +1085,8 @@ export default function AdminProductForm() {
       discountValue: Number(formData.discountValue) || 0,
       isAvailable: formData.isAvailable !== false,
       is_available: formData.isAvailable !== false,
+      delivery_option_id: formData.delivery_option_id || null,
+      deliveryOptionId: formData.delivery_option_id || null,
       // Always include both category_id (UUID) and category (slug) for canonical mapping
       category_id: formData.category_id || '',
       category: formData.category || '',
@@ -1305,6 +1380,107 @@ export default function AdminProductForm() {
                     </span>
                   </button>
                 </div>
+              </div>
+
+              {/* Delivery Availability (dynamic per-product display label) */}
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: '0.74rem', fontWeight: '800', color: '#4A3B2E', textTransform: 'uppercase', margin: 0 }}>
+                    Delivery Availability
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddDeliveryOption((v) => !v);
+                      setDeliveryOptionError('');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#2F6B3A',
+                      fontSize: '0.76rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      padding: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.25rem',
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span>Add New Delivery Option</span>
+                  </button>
+                </div>
+                <select
+                  value={formData.delivery_option_id || ''}
+                  onChange={(e) => setFormData({ ...formData, delivery_option_id: e.target.value })}
+                  className="admin-input"
+                  disabled={deliveryOptionsLoading}
+                >
+                  <option value="">All India Delivery Available (Default)</option>
+                  {deliveryOptions.map((opt) => (
+                    <option key={opt.id} value={opt.isDefaultFallback ? '' : opt.id}>
+                      {opt.name}
+                    </option>
+                  ))}
+                </select>
+
+                {showAddDeliveryOption && (
+                  <div
+                    style={{
+                      marginTop: '0.65rem',
+                      padding: '0.85rem',
+                      borderRadius: '10px',
+                      backgroundColor: 'var(--admin-surface-card)',
+                      border: '1px solid rgba(198, 138, 58, 0.45)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.55rem',
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={newDeliveryOptionName}
+                      onChange={(e) => {
+                        setNewDeliveryOptionName(e.target.value);
+                        if (deliveryOptionError) setDeliveryOptionError('');
+                      }}
+                      placeholder="e.g. Mumbai Delivery Available"
+                      className="admin-input"
+                      maxLength={120}
+                      disabled={savingDeliveryOption}
+                    />
+                    {deliveryOptionError && (
+                      <div role="alert" style={{ fontSize: '0.74rem', color: '#C62828', fontWeight: '700' }}>
+                        {deliveryOptionError}
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddDeliveryOption(false);
+                          setNewDeliveryOptionName('');
+                          setDeliveryOptionError('');
+                        }}
+                        className="admin-btn-secondary"
+                        style={{ padding: '0.4rem 0.9rem', fontSize: '0.78rem' }}
+                        disabled={savingDeliveryOption}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveNewDeliveryOption}
+                        className="admin-btn-primary"
+                        style={{ padding: '0.4rem 0.9rem', fontSize: '0.78rem' }}
+                        disabled={savingDeliveryOption}
+                      >
+                        {savingDeliveryOption ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

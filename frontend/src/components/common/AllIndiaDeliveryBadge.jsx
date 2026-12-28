@@ -1,6 +1,16 @@
 import React from 'react';
 
-export function AllIndiaDeliveryBadge({ style = {}, variant = 'default', compact = false }) {
+export function AllIndiaDeliveryBadge({
+  style = {},
+  variant = 'default',
+  compact = false,
+  label = null,
+}) {
+  const displayHeading = (typeof label === 'string' && label.trim()
+    ? label.trim()
+    : 'All India Delivery Available'
+  ).toUpperCase();
+
   if (compact) {
     return (
       <div
@@ -22,7 +32,7 @@ export function AllIndiaDeliveryBadge({ style = {}, variant = 'default', compact
         }}
       >
         <span style={{ fontSize: '0.9rem', lineHeight: 1 }}>🇮🇳</span>
-        <span>ALL INDIA DELIVERY AVAILABLE</span>
+        <span>{displayHeading}</span>
       </div>
     );
   }
@@ -68,7 +78,7 @@ export function AllIndiaDeliveryBadge({ style = {}, variant = 'default', compact
             lineHeight: 1.2,
           }}
         >
-          ALL INDIA DELIVERY AVAILABLE
+          {displayHeading}
         </div>
         <div
           style={{

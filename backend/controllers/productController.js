@@ -8,6 +8,12 @@ import {
   resolveVariantOwnAvailability,
   normalizeAndOrderNutritionFacts,
 } from '../utils/productAvailability.js';
+import {
+  DEFAULT_DELIVERY_OPTION_NAME,
+  fetchDeliveryOptionsMap,
+  resolveDeliveryOptionById,
+  isUuid as isDeliveryUuid,
+} from '../services/deliveryOptionService.js';
 
 export const fetchProductImagesMap = async (productIds = []) => {
   const imagesMap = new Map();
@@ -242,7 +248,10 @@ const extractNutritionOrder = (facts = {}, explicitOrder = null) => {
 /**
  * Shared DB product -> API response formatter used by list and single-product endpoints.
  */
-const formatProductRecord = (p, { statsMap, imagesMap }) => {
+const formatProductRecord = (p, { statsMap, imagesMap, deliveryOptionsMap = new Map() }) => {
+  const deliveryOptId = p.delivery_option_id ? String(p.delivery_option_id) : null;
+  const resolvedDeliveryOpt = deliveryOptId ? (deliveryOptionsMap.get(deliveryOptId) || null) : null;
+  const deliveryOptionName = resolvedDeliveryOpt?.name || DEFAULT_DELIVERY_OPTION_NAME;
   const productAvailable = resolveProductAvailability(p);
   const variantOrderList = p.nutrition_facts?.variant_order || [];
   const mappedVariants = (p.product_variants || []).map((v) => {
@@ -386,6 +395,11 @@ const formatProductRecord = (p, { statsMap, imagesMap }) => {
     launchDate: p.launch_date || null,
     rating: realRating,
     reviewCount: realReviewCount,
+    delivery_option_id: deliveryOptId,
+    deliveryOptionId: deliveryOptId,
+    delivery_option_name: deliveryOptionName,
+    deliveryOptionName,
+    deliveryOption: resolvedDeliveryOpt || { id: deliveryOptId, name: deliveryOptionName },
     variants,
     ...extractProductSeo(p),
   };
@@ -472,9 +486,10 @@ export const getProducts = async (req, res) => {
     if (!error && dbProducts && dbProducts.length > 0) {
       const dbProductIds = dbProducts.map(p => p.id);
       const imagesMap = await fetchProductImagesMap(dbProductIds);
+      const deliveryOptionsMap = await fetchDeliveryOptionsMap();
 
       // Map DB schema to frontend expected format
-      const formatted = dbProducts.map((p) => formatProductRecord(p, { statsMap, imagesMap }));
+      const formatted = dbProducts.map((p) => formatProductRecord(p, { statsMap, imagesMap, deliveryOptionsMap }));
 
       // Pre-booking products are "upcoming" until their launch date and stay out of the normal
       // catalogue (Home, Shop, Catalogue…). Admin pages pass includeUpcoming=true to see everything.
@@ -594,8 +609,11 @@ export const getProductBySlugOrId = async (req, res) => {
     }
 
     if (!error && p) {
-      const imagesMap = await fetchProductImagesMap([p.id]);
-      return res.json(formatProductRecord(p, { statsMap, imagesMap }));
+      const [imagesMap, deliveryOptionsMap] = await Promise.all([
+        fetchProductImagesMap([p.id]),
+        fetchDeliveryOptionsMap(),
+      ]);
+      return res.json(formatProductRecord(p, { statsMap, imagesMap, deliveryOptionsMap }));
     }
 
     const fallback = initialProducts.find((p) => p.slug === identifier || p._id === identifier);
@@ -913,8 +931,18 @@ export const createProduct = async (req, res) => {
       seo_slug: cleanSeoSlug || finalSlug,
     };
 
+    const rawDeliveryOptionId = req.body.delivery_option_id ?? req.body.deliveryOptionId ?? null;
+    let resolvedDeliveryOption = null;
+    if (rawDeliveryOptionId && isDeliveryUuid(rawDeliveryOptionId)) {
+      resolvedDeliveryOption = await resolveDeliveryOptionById(rawDeliveryOptionId);
+      if (!resolvedDeliveryOption) {
+        return res.status(400).json({ message: 'Selected delivery availability option was not found.' });
+      }
+    }
+
     const insertPayload = {
       title: title.trim(),
+      delivery_option_id: resolvedDeliveryOption?.id || undefined,
       slug: finalSlug,
       subtitle: subtitle || '',
       description: description || '',
@@ -1119,6 +1147,11 @@ export const createProduct = async (req, res) => {
       pieces: product.nutrition_facts?.pieces || pieces || '',
       netWeight: finalNetWeight,
       isFeatured: product.is_featured !== false,
+      delivery_option_id: product.delivery_option_id || resolvedDeliveryOption?.id || null,
+      deliveryOptionId: product.delivery_option_id || resolvedDeliveryOption?.id || null,
+      delivery_option_name: resolvedDeliveryOption?.name || DEFAULT_DELIVERY_OPTION_NAME,
+      deliveryOptionName: resolvedDeliveryOption?.name || DEFAULT_DELIVERY_OPTION_NAME,
+      deliveryOption: resolvedDeliveryOption || { id: product.delivery_option_id || null, name: DEFAULT_DELIVERY_OPTION_NAME },
       variants: formattedVariants,
       ...extractProductSeo({
         ...product,
@@ -1274,8 +1307,19 @@ export const updateProduct = async (req, res) => {
       }
     }
 
+    const hasDeliveryOptionUpdate = updates.delivery_option_id !== undefined || updates.deliveryOptionId !== undefined;
+    const rawUpdateDeliveryOptId = updates.delivery_option_id ?? updates.deliveryOptionId;
+    let resolvedUpdateDeliveryOpt = null;
+    if (hasDeliveryOptionUpdate && rawUpdateDeliveryOptId && isDeliveryUuid(rawUpdateDeliveryOptId)) {
+      resolvedUpdateDeliveryOpt = await resolveDeliveryOptionById(rawUpdateDeliveryOptId);
+      if (!resolvedUpdateDeliveryOpt) {
+        return res.status(400).json({ message: 'Selected delivery availability option was not found.' });
+      }
+    }
+
     const updatePayload = {
       title: updates.title,
+      delivery_option_id: hasDeliveryOptionUpdate ? (resolvedUpdateDeliveryOpt?.id || null) : undefined,
       slug: updates.slug ? updates.slug.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') : undefined,
       subtitle: updates.subtitle || '',
       description: updates.description,

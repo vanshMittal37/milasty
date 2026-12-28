@@ -4,7 +4,7 @@ import { Phone, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AuthLayout, AuthInput, AuthButton, AuthAlert } from '../components/common/AuthComponents';
-import { parseMobileNumber } from '../utils/loginIdentifier';
+import { parseMobileNumber, sanitizeMobileInput } from '../utils/loginIdentifier';
 import GoogleAuthButton, { AuthDivider } from '../components/GoogleAuthButton';
 
 export default function LoginPage() {
@@ -71,13 +71,21 @@ export default function LoginPage() {
           label="MOBILE NUMBER"
           type="tel"
           inputMode="numeric"
+          pattern="[0-9]*"
+          maxLength={10}
           icon={Phone}
           value={mobile}
           onChange={(e) => {
-            setMobile(e.target.value);
+            setMobile(sanitizeMobileInput(e.target.value));
             if (error) setError('');
           }}
-          placeholder="Enter your mobile number"
+          onPaste={(e) => {
+            e.preventDefault();
+            const pasted = e.clipboardData?.getData('text') || '';
+            setMobile(sanitizeMobileInput(pasted));
+            if (error) setError('');
+          }}
+          placeholder="Enter 10-digit mobile number"
           required
           autoComplete="tel-national"
           autoCapitalize="none"

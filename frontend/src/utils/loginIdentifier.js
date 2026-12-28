@@ -1,4 +1,11 @@
 /**
+ * Strips all non-digit characters and limits mobile input to 10 digits (for mobile-only inputs & paste sanitization).
+ */
+export function sanitizeMobileInput(raw) {
+  return String(raw || '').replace(/\D/g, '').slice(0, 10);
+}
+
+/**
  * Indian mobile number normalizer (10 digits, optionally written with +91 / 91 / 0 and spaces or dashes).
  * Mirrors backend/utils/phone.js.
  *
@@ -13,9 +20,12 @@ export function parseMobileNumber(raw) {
   let digits = value.replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
   else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (digits.length < 10) {
+    return { error: 'Please enter a complete 10-digit Indian mobile number.' };
+  }
   return /^[6-9]\d{9}$/.test(digits)
     ? { type: 'phone', value: digits }
-    : { error: 'Please enter a valid 10-digit mobile number.' };
+    : { error: 'Please enter a valid 10-digit Indian mobile number starting with 6–9.' };
 }
 
 /**
