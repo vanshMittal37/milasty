@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { User, Mail, Lock, Phone, ArrowRight, Eye, EyeOff, CheckCircle2, MessageSquare, RefreshCw, Edit2, ShieldCheck } from 'lucide-react';
+import { User, Lock, Phone, ArrowRight, Eye, EyeOff, CheckCircle2, MessageSquare, RefreshCw, Edit2, ShieldCheck } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -14,7 +14,6 @@ export default function RegisterPage() {
   const { toast } = useToast();
 
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -51,13 +50,6 @@ export default function RegisterPage() {
       setError('Please enter a valid 10-digit Indian mobile number.');
       return false;
     }
-    if (email.trim()) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(email.toLowerCase().trim())) {
-        setError('Please enter a valid email address.');
-        return false;
-      }
-    }
     if (password.length < 6) {
       const pwMsg = 'Password must be at least 6 characters long.';
       setPasswordError(pwMsg);
@@ -78,7 +70,6 @@ export default function RegisterPage() {
     try {
       const res = await api.post('/auth/signup/send-otp', {
         name: name.trim(),
-        email: email.trim(),
         password,
         phone: phone.trim(),
       });
@@ -111,7 +102,7 @@ export default function RegisterPage() {
     setError('');
 
     try {
-      const user = await register(name.trim(), email.trim(), password, phone.trim(), cleanOtp);
+      const user = await register(name.trim(), '', password, phone.trim(), cleanOtp);
       toast.success('Account created successfully! Welcome to MILASTY.');
       const returnTarget = location.state?.from || (user?.role === 'admin' ? '/admin/dashboard' : '/account');
       navigate(returnTarget, { replace: true });
@@ -141,7 +132,7 @@ export default function RegisterPage() {
       {!otpSent && (
         <>
           <GoogleAuthButton text="Continue with Google" />
-          <AuthDivider text="OR CONTINUE WITH EMAIL / PHONE" />
+          <AuthDivider text="OR CONTINUE WITH MOBILE NUMBER" />
         </>
       )}
 
@@ -180,23 +171,6 @@ export default function RegisterPage() {
           inputMode="numeric"
           autoComplete="tel"
           id="register-phone"
-        />
-
-        {/* Email Address (Optional, star removed) */}
-        <AuthInput
-          label="EMAIL ADDRESS"
-          type="email"
-          icon={Mail}
-          value={email}
-          onChange={(e) => {
-            setEmail(e.target.value);
-            if (error) setError('');
-          }}
-          placeholder="Enter your email address (optional)"
-          required={false}
-          disabled={otpSent}
-          autoComplete="email"
-          id="register-email"
         />
 
         {/* Password (Only editable before OTP verification step) */}
